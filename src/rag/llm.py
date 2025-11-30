@@ -16,6 +16,7 @@ from google import genai
 from google.genai import types
 
 from src.config import settings
+from src.utils.rate_limiter import get_llm_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,7 @@ class GeminiLLM(BaseChatModel):
         **kwargs
     ) -> ChatResult:
         """
-        Asynchronous generation.
+        Asynchronous generation with rate limiting.
 
         Args:
             messages: List of messages
@@ -144,18 +145,22 @@ class GeminiLLM(BaseChatModel):
             ChatResult with generated message
         """
         system_instruction, gemini_messages = self._convert_messages(messages)
+        limiter = get_llm_limiter()
 
         try:
-            response = await self.client.aio.models.generate_content(
-                model=self.model_name,
-                contents=gemini_messages,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=self.temperature,
-                    stop_sequences=stop or []
+            async def _do_generate():
+                response = await self.client.aio.models.generate_content(
+                    model=self.model_name,
+                    contents=gemini_messages,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=self.temperature,
+                        stop_sequences=stop or []
+                    )
                 )
-            )
+                return response
 
+            response = await limiter.execute_with_retry(_do_generate)
             text = response.text if hasattr(response, 'text') else str(response)
 
             logger.debug(f"Generated response ({len(text)} chars)")
@@ -165,7 +170,7 @@ class GeminiLLM(BaseChatModel):
             )
 
         except Exception as e:
-            logger.error(f"Gemini LLM async generation failed: {e}")
+            logger.error(f"Gemini LLM async generation failed after retries: {e}")
             return ChatResult(
                 generations=[
                     ChatGeneration(

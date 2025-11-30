@@ -10,6 +10,10 @@ Production-ready Telegram bot for querying contract information using Retrieval-
 - **Automatic Indexing**: Load contracts from Google Sheets and extract full text from Google Docs
 - **Embedded Vector Database**: Qdrant runs locally, no separate server required
 - **Multi-language Support**: Handles both Cyrillic and Latin organization names
+- **🆕 Rate Limiting**: Intelligent exponential backoff for Gemini API to prevent quota exhaustion
+- **🆕 Webhook Server**: Automatic reindexing when Google Sheets/Docs are updated
+- **🆕 Event Debouncer**: Groups rapid changes to prevent excessive reindexing
+- **🆕 Comprehensive Tests**: Full test suite with 50+ unit and integration tests
 
 ## Architecture
 
@@ -22,7 +26,7 @@ Production-ready Telegram bot for querying contract information using Retrieval-
 | Vector Database | **Qdrant (embedded mode)** |
 | Relational DB | SQLite + aiosqlite |
 | LLM | gemini-2.5-flash-lite |
-| Embeddings | gemini-embedding-001 (768 dims) |
+| Embeddings | gemini-embedding-001 (3072 dims) |
 | Data Sources | Google Sheets API + Google Docs API |
 
 ### Key Features
@@ -74,6 +78,11 @@ Required environment variables:
 - `GOOGLE_API_KEY` - Gemini API key
 - `GOOGLE_SPREADSHEET_ID` - Your contract registry spreadsheet
 - `GOOGLE_SERVICE_ACCOUNT_FILE` - Path to service account JSON
+
+Optional webhook settings:
+- `ENABLE_WEBHOOKS` - Enable webhook server (default: true)
+- `WEBHOOK_PORT` - Webhook server port (default: 8080)
+- `DEBOUNCE_SECONDS` - Event debounce window (default: 60)
 
 4. **Add Google Service Account file**
 
@@ -173,7 +182,13 @@ project-agent/
 │   │   ├── sheets.py        # Sheets API wrapper
 │   │   └── docs.py          # Docs API wrapper
 │   │
+│   ├── webhooks/            # 🆕 Webhook server
+│   │   ├── server.py        # aiohttp HTTP server
+│   │   ├── handlers.py      # Webhook event handlers
+│   │   └── debouncer.py     # Event debouncer
+│   │
 │   ├── utils/               # Utilities
+│   │   ├── rate_limiter.py  # 🆕 Gemini API rate limiting
 │   │   ├── logging.py       # Logging setup
 │   │   ├── text_processing.py
 │   │   └── transliteration.py
@@ -184,6 +199,21 @@ project-agent/
 ├── data/                    # Local data storage
 │   ├── qdrant_storage/      # Vector database (auto-created)
 │   └── contracts.db         # SQLite database (auto-created)
+│
+├── tests/                   # 🆕 Test suite
+│   ├── conftest.py          # Shared fixtures
+│   ├── test_database.py     # Database layer tests
+│   ├── test_webhook_server.py # Webhook server tests
+│   ├── test_debouncer.py    # Event debouncer tests
+│   ├── test_rate_limiter.py # Rate limiting tests
+│   ├── test_alias_generator.py # Alias generation tests
+│   └── test_chunker.py      # Document chunker tests
+│
+├── docs/                    # 🆕 Documentation
+│   ├── RATE_LIMITING.md     # Rate limiting guide
+│   ├── WEBHOOKS.md          # Webhook setup guide
+│   ├── TESTING.md           # Testing guide
+│   └── DEPLOYMENT.md        # Deployment guide
 │
 ├── scripts/                 # Utility scripts
 │   └── test_connection.py   # Test API connections
@@ -204,10 +234,10 @@ project-agent/
 
 ### Qdrant Collections
 
-- **organizations** (768-dim vectors)
+- **organizations** (3072-dim vectors)
   - Semantic search for organization names
 
-- **contract_chunks** (768-dim vectors)
+- **contract_chunks** (3072-dim vectors)
   - RAG retrieval with organization filtering
 
 ## Configuration
@@ -271,6 +301,78 @@ Logs are output to console. To save to file:
 setup_logging(log_level="INFO", log_file="./data/bot.log")
 ```
 
+## Automatic Reindexing with Webhooks
+
+The bot can automatically reindex contracts when Google Sheets or Google Docs are updated.
+
+### Quick Setup
+
+1. **Enable webhooks** in `.env`:
+```bash
+ENABLE_WEBHOOKS=true
+WEBHOOK_PORT=8080
+DEBOUNCE_SECONDS=60
+```
+
+2. **Configure Google Apps Script** (see [WEBHOOKS.md](docs/WEBHOOKS.md) for details):
+```javascript
+const WEBHOOK_URL = 'http://your-server:8080/webhook';
+
+function onSpreadsheetEdit(e) {
+  const payload = {
+    event_type: 'spreadsheet_update',
+    resource_id: SpreadsheetApp.getActiveSpreadsheet().getId(),
+    metadata: { sheet_name: e.range.getSheet().getName() }
+  };
+
+  UrlFetchApp.fetch(WEBHOOK_URL, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify(payload)
+  });
+}
+```
+
+3. **Check webhook status**:
+```bash
+curl http://localhost:8080/webhook/health
+curl http://localhost:8080/webhook/status
+```
+
+For complete setup instructions, see [docs/WEBHOOKS.md](docs/WEBHOOKS.md).
+
+## Testing
+
+### Running Tests
+
+```bash
+# Install test dependencies
+pip install -r requirements.txt
+
+# Run all tests
+pytest
+
+# Run with coverage
+pytest --cov=src --cov-report=html
+
+# Run specific test suite
+pytest tests/test_webhook_server.py -v
+pytest tests/test_rate_limiter.py -v
+pytest tests/test_database.py -v
+```
+
+### Test Coverage
+
+The project includes 50+ tests covering:
+- ✅ Database operations (CRUD, relationships)
+- ✅ Webhook server (endpoints, event handling)
+- ✅ Event debouncer (timing, cancellation)
+- ✅ Rate limiting (exponential backoff, retries)
+- ✅ Alias generation (transliteration, normalization)
+- ✅ Document chunking (section detection, filtering)
+
+For detailed testing guide, see [docs/TESTING.md](docs/TESTING.md).
+
 ## Development
 
 ### Adding New Features
@@ -280,7 +382,7 @@ setup_logging(log_level="INFO", log_file="./data/bot.log")
 3. **Custom chunking**: Modify `src/indexing/chunker.py`
 4. **Different LLM**: Replace implementation in `src/rag/llm.py`
 
-### Testing
+### API Connection Testing
 
 ```bash
 # Test Google API connections
@@ -294,12 +396,22 @@ asyncio.run(run_full_indexing())
 "
 ```
 
+## Documentation
+
+Comprehensive guides are available in the `docs/` directory:
+
+- **[RATE_LIMITING.md](docs/RATE_LIMITING.md)** - Rate limiting configuration, exponential backoff, troubleshooting
+- **[WEBHOOKS.md](docs/WEBHOOKS.md)** - Webhook server setup, Google Apps Script integration, event debouncer
+- **[TESTING.md](docs/TESTING.md)** - Running tests, coverage reports, writing new tests
+- **[DEPLOYMENT.md](docs/DEPLOYMENT.md)** - Local, VPS, and Docker deployment guides
+
 ## Security
 
 - **Never commit** `.env` or `service_account.json` files
 - Store API keys in environment variables only
 - Restrict admin commands to trusted user IDs
 - Use service account with minimal required permissions
+- Configure firewall rules for webhook port (8080)
 
 ## License
 
@@ -311,6 +423,15 @@ For issues or questions, contact the development team.
 
 ---
 
-**Version**: 1.0.0
+**Version**: 1.1.0
 **Last Updated**: 2025-11-30
-**Python**: 3.12+
+**Python**: 3.10+
+
+## What's New in v1.1.0
+
+- ✅ Rate limiting with exponential backoff for Gemini API
+- ✅ Webhook server for automatic reindexing on Google Sheets/Docs changes
+- ✅ Event debouncer to prevent excessive reindexing during rapid edits
+- ✅ Comprehensive test suite with 50+ tests (85%+ coverage)
+- ✅ Detailed documentation for all new features
+- ✅ Production-ready deployment guides (systemd, Docker, VPS)

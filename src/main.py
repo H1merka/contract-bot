@@ -22,6 +22,7 @@ from src.bot.handlers import start, organization, question, admin
 from src.bot.states import WAITING_FOR_ORG, WAITING_FOR_QUESTION, CONFIRMING_ORG
 from src.database.connection import init_database, close_database
 from src.vector_store.client import get_qdrant_client, init_collections, close_qdrant_client
+from src.webhooks.server import get_webhook_server
 from src.utils.logging import setup_logging
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,14 @@ async def post_init(application: Application) -> None:
         f"Qdrant initialized (embedded mode, storage: {settings.QDRANT_STORAGE_PATH})"
     )
 
+    # Start webhook server if enabled
+    if settings.ENABLE_WEBHOOKS:
+        webhook_server = get_webhook_server()
+        asyncio.create_task(webhook_server.start())
+        logger.info(f"Webhook server started on port {settings.WEBHOOK_PORT}")
+    else:
+        logger.info("Webhook server disabled (ENABLE_WEBHOOKS=false)")
+
     logger.info("All services initialized successfully")
 
 
@@ -56,6 +65,11 @@ async def post_shutdown(application: Application) -> None:
     This is called automatically by python-telegram-bot.
     """
     logger.info("Shutting down...")
+
+    # Stop webhook server if running
+    if settings.ENABLE_WEBHOOKS:
+        webhook_server = get_webhook_server()
+        await webhook_server.stop()
 
     close_qdrant_client()
     await close_database()

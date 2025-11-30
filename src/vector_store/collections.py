@@ -11,8 +11,8 @@ ORGANIZATIONS_COLLECTION = "organizations"
 CONTRACT_CHUNKS_COLLECTION = "contract_chunks"
 
 # Vector configuration for Gemini embeddings
-# gemini-embedding-001 produces 768-dimensional vectors
-VECTOR_SIZE = 768
+# gemini-embedding-001 produces 3072-dimensional vectors
+VECTOR_SIZE = 3072
 
 # Organizations collection configuration
 # Used for semantic organization search

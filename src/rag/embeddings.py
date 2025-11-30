@@ -13,6 +13,7 @@ from google import genai
 from google.genai import types
 
 from src.config import settings
+from src.utils.rate_limiter import get_embedding_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ class GeminiEmbeddings(Embeddings):
     """
     LangChain-compatible Gemini embeddings wrapper.
 
-    Uses gemini-embedding-001 model (768 dimensions).
+    Uses gemini-embedding-001 model (3072 dimensions).
     """
 
     def __init__(self, model_name: Optional[str] = None):
@@ -35,9 +36,32 @@ class GeminiEmbeddings(Embeddings):
         self.client = genai.Client(api_key=settings.GOOGLE_API_KEY)
         logger.info(f"Initialized Gemini embeddings with model: {self.model_name}")
 
+    async def _embed_single(self, text: str, task_type: str) -> List[float]:
+        """
+        Embed single text with rate limiting.
+
+        Args:
+            text: Text to embed
+            task_type: RETRIEVAL_DOCUMENT or RETRIEVAL_QUERY
+
+        Returns:
+            Embedding vector
+        """
+        limiter = get_embedding_limiter()
+
+        async def _do_embed():
+            result = await self.client.aio.models.embed_content(
+                model=self.model_name,
+                contents=text,
+                config=types.EmbedContentConfig(task_type=task_type)
+            )
+            return result.embeddings[0].values
+
+        return await limiter.execute_with_retry(_do_embed)
+
     async def aembed_documents(self, texts: List[str]) -> List[List[float]]:
         """
-        Async embed multiple documents.
+        Async embed multiple documents with rate limiting.
 
         Args:
             texts: List of texts to embed
@@ -49,26 +73,20 @@ class GeminiEmbeddings(Embeddings):
 
         for text in texts:
             try:
-                result = await self.client.aio.models.embed_content(
-                    model=self.model_name,
-                    contents=text,
-                    config=types.EmbedContentConfig(
-                        task_type="RETRIEVAL_DOCUMENT"
-                    )
-                )
-                embeddings.append(result.embeddings[0].values)
+                embedding = await self._embed_single(text, "RETRIEVAL_DOCUMENT")
+                embeddings.append(embedding)
 
             except Exception as e:
-                logger.error(f"Failed to embed document: {e}")
+                logger.error(f"Failed to embed document after retries: {e}")
                 # Return zero vector on error to maintain list length
-                embeddings.append([0.0] * 768)
+                embeddings.append([0.0] * 3072)
 
         logger.debug(f"Embedded {len(embeddings)} documents")
         return embeddings
 
     async def aembed_query(self, text: str) -> List[float]:
         """
-        Async embed a query.
+        Async embed a query with rate limiting.
 
         Args:
             text: Query text to embed
@@ -77,21 +95,14 @@ class GeminiEmbeddings(Embeddings):
             Embedding vector
         """
         try:
-            result = await self.client.aio.models.embed_content(
-                model=self.model_name,
-                contents=text,
-                config=types.EmbedContentConfig(
-                    task_type="RETRIEVAL_QUERY"
-                )
-            )
-            embedding = result.embeddings[0].values
+            embedding = await self._embed_single(text, "RETRIEVAL_QUERY")
             logger.debug(f"Embedded query (length: {len(text)})")
             return embedding
 
         except Exception as e:
-            logger.error(f"Failed to embed query: {e}")
+            logger.error(f"Failed to embed query after retries: {e}")
             # Return zero vector on error
-            return [0.0] * 768
+            return [0.0] * 3072
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         """

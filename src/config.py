@@ -82,7 +82,7 @@ class Settings(BaseSettings):
 
     GEMINI_EMBEDDING_MODEL: str = Field(
         default="gemini-embedding-001",
-        description="Gemini model for embeddings (768 dimensions)"
+        description="Gemini model for embeddings (3072 dimensions)"
     )
 
     GEMINI_TEMPERATURE: float = Field(
