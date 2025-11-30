@@ -1,0 +1,65 @@
+"""
+Question Answering Handler
+"""
+
+import logging
+from telegram import Update
+from telegram.ext import ContextTypes
+
+from src.bot.states import WAITING_FOR_QUESTION
+from src.rag.chain import get_rag_answer
+
+logger = logging.getLogger(__name__)
+
+
+async def handle_question(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+) -> int:
+    """
+    Handle user question about contract.
+
+    Retrieves relevant contract chunks and generates answer using RAG.
+    """
+    question = update.message.text.strip()
+    user_id = update.effective_user.id
+
+    # Get selected organization from context
+    org_id = context.user_data.get("organization_id")
+    org_name = context.user_data.get("organization_name")
+
+    if not org_id or not org_name:
+        await update.message.reply_text(
+            "Организация не выбрана. Используйте /org для выбора организации."
+        )
+        return WAITING_FOR_QUESTION
+
+    logger.info(
+        f"User {user_id} asked about org {org_id}: {question[:100]}"
+    )
+
+    # Send "thinking" message
+    thinking_msg = await update.message.reply_text(
+        "Ищу информацию в договорах..."
+    )
+
+    try:
+        # Get RAG answer
+        answer = await get_rag_answer(
+            question=question,
+            organization_id=org_id,
+            organization_name=org_name
+        )
+
+        # Send answer
+        await thinking_msg.edit_text(answer)
+
+        logger.info(f"Answer sent to user {user_id}")
+
+    except Exception as e:
+        logger.error(f"Failed to answer question: {e}", exc_info=True)
+        await thinking_msg.edit_text(
+            "Произошла ошибка при поиске ответа. Попробуйте переформулировать вопрос."
+        )
+
+    return WAITING_FOR_QUESTION

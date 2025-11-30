@@ -1,0 +1,167 @@
+"""
+Main Application Entry Point
+
+Initializes and runs the Telegram bot with all services.
+"""
+
+import asyncio
+import logging
+
+from telegram import Update
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    MessageHandler,
+    CallbackQueryHandler,
+    ConversationHandler,
+    filters
+)
+
+from src.config import settings
+from src.bot.handlers import start, organization, question, admin
+from src.bot.states import WAITING_FOR_ORG, WAITING_FOR_QUESTION, CONFIRMING_ORG
+from src.database.connection import init_database, close_database
+from src.vector_store.client import get_qdrant_client, init_collections, close_qdrant_client
+from src.utils.logging import setup_logging
+
+logger = logging.getLogger(__name__)
+
+
+async def post_init(application: Application) -> None:
+    """
+    Initialize services after bot starts.
+
+    This is called automatically by python-telegram-bot.
+    """
+    logger.info("Initializing services...")
+
+    # Initialize SQLite database
+    await init_database()
+    logger.info("SQLite database initialized")
+
+    # Initialize Qdrant in EMBEDDED mode (no external server needed)
+    get_qdrant_client()  # Creates embedded client with local storage
+    await init_collections()
+    logger.info(
+        f"Qdrant initialized (embedded mode, storage: {settings.QDRANT_STORAGE_PATH})"
+    )
+
+    logger.info("All services initialized successfully")
+
+
+async def post_shutdown(application: Application) -> None:
+    """
+    Cleanup on shutdown.
+
+    This is called automatically by python-telegram-bot.
+    """
+    logger.info("Shutting down...")
+
+    close_qdrant_client()
+    await close_database()
+
+    logger.info("Shutdown complete")
+
+
+async def error_handler(update: Update, context) -> None:
+    """
+    Handle uncaught errors in handlers.
+
+    Args:
+        update: Telegram update that caused the error
+        context: Bot context with error information
+    """
+    logger.error(f"Exception while handling update: {context.error}", exc_info=context.error)
+
+    if update and update.effective_message:
+        try:
+            await update.effective_message.reply_text(
+                "⚠️ Произошла ошибка при обработке запроса. "
+                "Пожалуйста, попробуйте позже или обратитесь к администратору."
+            )
+        except Exception as e:
+            logger.error(f"Failed to send error message: {e}")
+
+
+def main():
+    """
+    Main function to run the bot.
+    """
+    # Setup logging
+    setup_logging(log_level="INFO")
+    logger.info("Starting Contract RAG Telegram Bot...")
+    logger.info(f"Bot version: 1.0.0")
+    logger.info(f"Python Telegram Bot: Async mode")
+
+    # Create application
+    application = (
+        Application.builder()
+        .token(settings.TELEGRAM_BOT_TOKEN)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+
+    # Conversation handler for main flow
+    conv_handler = ConversationHandler(
+        entry_points=[
+            CommandHandler("start", start.cmd_start),
+            CommandHandler("org", organization.cmd_select_org),
+            MessageHandler(
+                filters.TEXT & ~filters.COMMAND,
+                organization.handle_organization_input
+            )
+        ],
+        states={
+            WAITING_FOR_ORG: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    organization.handle_organization_input
+                )
+            ],
+            CONFIRMING_ORG: [
+                CallbackQueryHandler(
+                    organization.handle_org_selection,
+                    pattern=r"^org_"
+                )
+            ],
+            WAITING_FOR_QUESTION: [
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    question.handle_question
+                ),
+                CommandHandler("org", organization.cmd_select_org)
+            ]
+        },
+        fallbacks=[
+            CommandHandler("cancel", start.cmd_cancel),
+            CommandHandler("help", start.cmd_help)
+        ],
+        per_user=True,
+        per_chat=True
+    )
+
+    # Add handlers
+    application.add_handler(conv_handler)
+
+    # Admin commands (outside conversation)
+    application.add_handler(CommandHandler("reindex", admin.cmd_reindex))
+    application.add_handler(CommandHandler("reset", admin.cmd_reset))
+    application.add_handler(
+        CallbackQueryHandler(admin.handle_reset_confirm, pattern=r"^reset_")
+    )
+
+    # Error handler
+    application.add_error_handler(error_handler)
+
+    logger.info("Bot is running. Press Ctrl+C to stop.")
+
+    # Run bot with polling
+    application.run_polling(
+        allowed_updates=Update.ALL_TYPES,
+        drop_pending_updates=True
+    )
+
+
+if __name__ == "__main__":
+    main()

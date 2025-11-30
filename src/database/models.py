@@ -1,0 +1,174 @@
+"""
+SQLAlchemy Database Models
+
+Defines the schema for organizations, contracts, and indexing logs.
+"""
+
+from datetime import datetime
+from typing import List
+
+from sqlalchemy import (
+    Column, Integer, String, Float, DateTime, ForeignKey, Boolean, Text, func
+)
+from sqlalchemy.orm import relationship, DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    """Base class for all database models."""
+    pass
+
+
+class Organization(Base):
+    """
+    Organization entity representing a contract counterparty.
+
+    Each organization has a canonical name and multiple aliases
+    for flexible search (including transliterations, abbreviations, etc.).
+    """
+    __tablename__ = "organizations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    canonical_name: Mapped[str] = mapped_column(String(500), nullable=False, unique=True, index=True)
+    responsible_person: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, onupdate=func.now())
+
+    # Relationships
+    aliases: Mapped[List["OrganizationAlias"]] = relationship(
+        "OrganizationAlias",
+        back_populates="organization",
+        cascade="all, delete-orphan"
+    )
+    contracts: Mapped[List["Contract"]] = relationship(
+        "Contract",
+        back_populates="organization",
+        cascade="all, delete-orphan"
+    )
+
+    def __repr__(self) -> str:
+        return f"<Organization(id={self.id}, name='{self.canonical_name}')>"
+
+
+class OrganizationAlias(Base):
+    """
+    Search aliases for organizations.
+
+    Generated automatically from canonical name and includes:
+    - Transliterations (Cyrillic ↔ Latin)
+    - Variations without legal forms (ООО, АО, etc.)
+    - Abbreviations
+    - Manual aliases added by users
+    """
+    __tablename__ = "organization_aliases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    organization_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+    alias: Mapped[str] = mapped_column(String(500), nullable=False, index=True)
+    alias_normalized: Mapped[str] = mapped_column(
+        String(500),
+        nullable=False,
+        index=True,
+        comment="Lowercase, no special chars for matching"
+    )
+    source: Mapped[str] = mapped_column(
+        String(50),
+        default="auto",
+        comment="auto, manual, learned"
+    )
+
+    # Relationships
+    organization: Mapped["Organization"] = relationship("Organization", back_populates="aliases")
+
+    def __repr__(self) -> str:
+        return f"<OrganizationAlias(id={self.id}, alias='{self.alias}', source='{self.source}')>"
+
+
+class Contract(Base):
+    """
+    Contract metadata from Google Sheets.
+
+    Stores contract information and links to full text extracted from Google Docs.
+    """
+    __tablename__ = "contracts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    organization_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    # Contract metadata from Google Sheets
+    document_type: Mapped[str | None] = mapped_column(String(100), comment="Договор, Доп.соглашение")
+    contract_number: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    contract_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    parent_contract_number: Mapped[str | None] = mapped_column(
+        String(100),
+        comment="For supplements/amendments"
+    )
+    service_type: Mapped[str | None] = mapped_column(String(200))
+    status: Mapped[str | None] = mapped_column(String(100))
+    carrier: Mapped[str | None] = mapped_column(String(100), comment="ЭДО, бумага")
+    amount: Mapped[float | None] = mapped_column(Float)
+    google_doc_url: Mapped[str | None] = mapped_column(String(500))
+    validity_period: Mapped[str | None] = mapped_column(String(200))
+    prolongation: Mapped[str | None] = mapped_column(String(50))
+    folder_source: Mapped[str | None] = mapped_column(String(200))
+    scan_url: Mapped[str | None] = mapped_column(String(500))
+    signing_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    comments: Mapped[str | None] = mapped_column(Text)
+    project: Mapped[str | None] = mapped_column(String(200))
+
+    # Processing status
+    full_text_extracted: Mapped[bool] = mapped_column(Boolean, default=False)
+    full_text: Mapped[str | None] = mapped_column(Text, comment="Cached text from Google Doc")
+    chunks_indexed: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_indexed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    # Source tracking
+    spreadsheet_row_id: Mapped[int | None] = mapped_column(
+        Integer,
+        comment="Row number in Google Sheets"
+    )
+
+    # Timestamps
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, onupdate=func.now())
+
+    # Relationships
+    organization: Mapped["Organization"] = relationship("Organization", back_populates="contracts")
+
+    def __repr__(self) -> str:
+        return f"<Contract(id={self.id}, number='{self.contract_number}', org_id={self.organization_id})>"
+
+
+class IndexingLog(Base):
+    """
+    Indexing operation logs for tracking reindexing jobs.
+    """
+    __tablename__ = "indexing_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    status: Mapped[str] = mapped_column(
+        String(50),
+        default="running",
+        comment="running, completed, failed"
+    )
+    total_rows: Mapped[int | None] = mapped_column(Integer)
+    processed_rows: Mapped[int | None] = mapped_column(Integer)
+    errors: Mapped[str | None] = mapped_column(Text, comment="JSON array of errors")
+    trigger: Mapped[str | None] = mapped_column(
+        String(100),
+        comment="manual, webhook, scheduled"
+    )
+
+    def __repr__(self) -> str:
+        return f"<IndexingLog(id={self.id}, status='{self.status}', started={self.started_at})>"

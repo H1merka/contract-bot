@@ -1,0 +1,275 @@
+"""
+Vector Search Operations
+
+Semantic search functions for organizations and contract chunks.
+"""
+
+import logging
+import uuid
+from typing import List, Dict, Optional
+
+from qdrant_client.models import Filter, FieldCondition, MatchValue, PointStruct
+
+from src.vector_store.client import get_qdrant_client
+from src.vector_store.collections import (
+    ORGANIZATIONS_COLLECTION,
+    CONTRACT_CHUNKS_COLLECTION
+)
+
+logger = logging.getLogger(__name__)
+
+
+async def search_organization(
+    query_vector: List[float],
+    top_k: int = 5,
+    score_threshold: float = 0.5
+) -> List[Dict]:
+    """
+    Semantic search for organizations using embedding vector.
+
+    Args:
+        query_vector: Query embedding from Gemini
+        top_k: Number of results to return
+        score_threshold: Minimum similarity score (0.0-1.0)
+
+    Returns:
+        List of dictionaries with organization data and scores
+    """
+    client = get_qdrant_client()
+
+    try:
+        results = client.search(
+            collection_name=ORGANIZATIONS_COLLECTION,
+            query_vector=query_vector,
+            limit=top_k,
+            score_threshold=score_threshold
+        )
+
+        matches = []
+        for hit in results:
+            matches.append({
+                "organization_id": hit.payload["organization_id"],
+                "canonical_name": hit.payload["canonical_name"],
+                "aliases": hit.payload.get("aliases", []),
+                "responsible_person": hit.payload.get("responsible_person"),
+                "score": hit.score
+            })
+
+        logger.debug(f"Organization search found {len(matches)} matches")
+        return matches
+
+    except Exception as e:
+        logger.error(f"Organization search failed: {e}")
+        return []
+
+
+async def search_contract_chunks(
+    query_vector: List[float],
+    organization_id: int,
+    top_k: int = 7,
+    score_threshold: float = 0.3
+) -> List[Dict]:
+    """
+    Search contract chunks filtered by organization.
+
+    Args:
+        query_vector: Query embedding from Gemini
+        organization_id: Organization ID to filter by
+        top_k: Number of results to return
+        score_threshold: Minimum similarity score
+
+    Returns:
+        List of dictionaries with chunk data and scores
+    """
+    client = get_qdrant_client()
+
+    try:
+        # Create filter for organization
+        organization_filter = Filter(
+            must=[
+                FieldCondition(
+                    key="organization_id",
+                    match=MatchValue(value=organization_id)
+                )
+            ]
+        )
+
+        results = client.search(
+            collection_name=CONTRACT_CHUNKS_COLLECTION,
+            query_vector=query_vector,
+            query_filter=organization_filter,
+            limit=top_k,
+            score_threshold=score_threshold
+        )
+
+        chunks = []
+        for hit in results:
+            chunks.append({
+                "text": hit.payload["chunk_text"],
+                "contract_number": hit.payload["contract_number"],
+                "document_type": hit.payload.get("document_type"),
+                "section_hint": hit.payload.get("section_hint"),
+                "chunk_index": hit.payload.get("chunk_index", 0),
+                "score": hit.score
+            })
+
+        logger.debug(
+            f"Contract chunk search found {len(chunks)} matches "
+            f"for organization {organization_id}"
+        )
+        return chunks
+
+    except Exception as e:
+        logger.error(f"Contract chunk search failed: {e}")
+        return []
+
+
+async def index_organization(
+    organization_id: int,
+    canonical_name: str,
+    aliases: List[str],
+    embedding: List[float],
+    responsible_person: Optional[str] = None
+) -> bool:
+    """
+    Index organization in vector database.
+
+    Args:
+        organization_id: Organization ID
+        canonical_name: Canonical name
+        aliases: List of all aliases
+        embedding: Embedding vector for combined name + aliases
+        responsible_person: Optional responsible person
+
+    Returns:
+        True if successful, False otherwise
+    """
+    client = get_qdrant_client()
+
+    try:
+        point = PointStruct(
+            id=str(uuid.uuid4()),  # Generate unique ID
+            vector=embedding,
+            payload={
+                "organization_id": organization_id,
+                "canonical_name": canonical_name,
+                "aliases": aliases,
+                "responsible_person": responsible_person
+            }
+        )
+
+        client.upsert(
+            collection_name=ORGANIZATIONS_COLLECTION,
+            points=[point]
+        )
+
+        logger.info(f"Indexed organization: {canonical_name} (ID: {organization_id})")
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to index organization {organization_id}: {e}")
+        return False
+
+
+async def index_contract_chunks(
+    chunks: List[Dict],
+    embeddings: List[List[float]]
+) -> int:
+    """
+    Index contract chunks in vector database.
+
+    Args:
+        chunks: List of chunk dictionaries with metadata
+        embeddings: List of embedding vectors (same order as chunks)
+
+    Returns:
+        Number of successfully indexed chunks
+    """
+    client = get_qdrant_client()
+
+    if len(chunks) != len(embeddings):
+        logger.error(
+            f"Chunk count ({len(chunks)}) doesn't match "
+            f"embedding count ({len(embeddings)})"
+        )
+        return 0
+
+    try:
+        points = []
+        for chunk, embedding in zip(chunks, embeddings):
+            point = PointStruct(
+                id=str(uuid.uuid4()),
+                vector=embedding,
+                payload={
+                    "chunk_text": chunk["text"],
+                    "organization_id": chunk["organization_id"],
+                    "organization_name": chunk["organization_name"],
+                    "contract_id": chunk["contract_id"],
+                    "contract_number": chunk["contract_number"],
+                    "document_type": chunk.get("document_type"),
+                    "parent_contract_number": chunk.get("parent_contract_number"),
+                    "section_hint": chunk.get("section_hint"),
+                    "chunk_index": chunk.get("chunk_index", 0)
+                }
+            )
+            points.append(point)
+
+        # Batch upsert for efficiency
+        client.upsert(
+            collection_name=CONTRACT_CHUNKS_COLLECTION,
+            points=points
+        )
+
+        logger.info(f"Indexed {len(points)} contract chunks")
+        return len(points)
+
+    except Exception as e:
+        logger.error(f"Failed to index contract chunks: {e}")
+        return 0
+
+
+async def delete_organization_vectors(organization_id: int) -> bool:
+    """
+    Delete all vectors for a specific organization.
+
+    Args:
+        organization_id: Organization ID
+
+    Returns:
+        True if successful
+    """
+    client = get_qdrant_client()
+
+    try:
+        # Delete from organizations collection
+        client.delete(
+            collection_name=ORGANIZATIONS_COLLECTION,
+            points_selector=Filter(
+                must=[
+                    FieldCondition(
+                        key="organization_id",
+                        match=MatchValue(value=organization_id)
+                    )
+                ]
+            )
+        )
+
+        # Delete from contract chunks collection
+        client.delete(
+            collection_name=CONTRACT_CHUNKS_COLLECTION,
+            points_selector=Filter(
+                must=[
+                    FieldCondition(
+                        key="organization_id",
+                        match=MatchValue(value=organization_id)
+                    )
+                ]
+            )
+        )
+
+        logger.info(f"Deleted all vectors for organization {organization_id}")
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to delete organization vectors: {e}")
+        return False
