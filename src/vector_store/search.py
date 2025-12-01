@@ -125,7 +125,16 @@ async def search_contract_chunks(
                 "document_type": hit.payload.get("document_type"),
                 "section_hint": hit.payload.get("section_hint"),
                 "chunk_index": hit.payload.get("chunk_index", 0),
-                "score": hit.score
+                "score": hit.score,
+                # ✅ Metadata from Google Sheets
+                "amount": hit.payload.get("amount"),
+                "status": hit.payload.get("status"),
+                "validity_period": hit.payload.get("validity_period"),
+                "signing_date": hit.payload.get("signing_date"),
+                "contract_date": hit.payload.get("contract_date"),
+                "service_type": hit.payload.get("service_type"),
+                "carrier": hit.payload.get("carrier"),
+                "prolongation": hit.payload.get("prolongation"),
             })
 
         logger.debug(
@@ -230,7 +239,16 @@ async def index_contract_chunks(
                     "document_type": chunk.get("document_type"),
                     "parent_contract_number": chunk.get("parent_contract_number"),
                     "section_hint": chunk.get("section_hint"),
-                    "chunk_index": chunk.get("chunk_index", 0)
+                    "chunk_index": chunk.get("chunk_index", 0),
+                    # ✅ Metadata from Google Sheets (for RAG context)
+                    "amount": chunk.get("amount"),
+                    "status": chunk.get("status"),
+                    "validity_period": chunk.get("validity_period"),
+                    "signing_date": chunk.get("signing_date"),
+                    "contract_date": chunk.get("contract_date"),
+                    "service_type": chunk.get("service_type"),
+                    "carrier": chunk.get("carrier"),
+                    "prolongation": chunk.get("prolongation"),
                 }
             )
             points.append(point)

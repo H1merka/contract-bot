@@ -300,14 +300,23 @@ async def index_single_contract(contract_data: dict) -> dict:
             chunks = chunker.chunk_document(full_text, contract_number)
 
             if chunks:
-                # Add metadata to chunks
+                # Add metadata to chunks (including critical fields from Google Sheets)
                 for chunk in chunks:
                     chunk.update({
                         "organization_id": org.id,
                         "organization_name": org_name,
                         "contract_id": contract.id,
                         "document_type": contract_data.get("document_type"),
-                        "parent_contract_number": contract_data.get("parent_contract_number")
+                        "parent_contract_number": contract_data.get("parent_contract_number"),
+                        # ✅ Critical metadata from Google Sheets (for RAG context)
+                        "amount": contract_data.get("amount"),
+                        "status": contract_data.get("status"),
+                        "validity_period": contract_data.get("validity_period"),
+                        "signing_date": str(contract_data.get("signing_date")) if contract_data.get("signing_date") else None,
+                        "contract_date": str(contract_data.get("contract_date")) if contract_data.get("contract_date") else None,
+                        "service_type": contract_data.get("service_type"),
+                        "carrier": contract_data.get("carrier"),
+                        "prolongation": contract_data.get("prolongation"),
                     })
 
                 # Generate embeddings

@@ -22,11 +22,13 @@ def format_chunks(chunks: List[Dict]) -> str:
     """
     Format retrieved chunks for LLM context.
 
+    Includes metadata from Google Sheets for better answers.
+
     Args:
         chunks: List of chunk dictionaries from vector search
 
     Returns:
-        Formatted context string
+        Formatted context string with metadata
     """
     if not chunks:
         return "Релевантная информация не найдена."
@@ -43,8 +45,45 @@ def format_chunks(chunks: List[Dict]) -> str:
         # Add relevance score for debugging (can be removed in production)
         # source += f" [релевантность: {chunk['score']:.2f}]"
 
-        # Format chunk
-        formatted.append(f"{source}\n{chunk['text']}")
+        # ✅ Build metadata block from Google Sheets fields
+        metadata_lines = []
+
+        if chunk.get('contract_date'):
+            metadata_lines.append(f"Дата договора: {chunk['contract_date']}")
+
+        if chunk.get('amount') is not None:
+            # Format amount with thousands separator
+            amount_str = f"{chunk['amount']:,.2f}".replace(',', ' ')
+            metadata_lines.append(f"Сумма: {amount_str} руб.")
+
+        if chunk.get('status'):
+            metadata_lines.append(f"Статус: {chunk['status']}")
+
+        if chunk.get('validity_period'):
+            metadata_lines.append(f"Срок действия: {chunk['validity_period']}")
+
+        if chunk.get('signing_date'):
+            metadata_lines.append(f"Дата подписания: {chunk['signing_date']}")
+
+        if chunk.get('service_type'):
+            metadata_lines.append(f"Вид услуг: {chunk['service_type']}")
+
+        if chunk.get('carrier'):
+            metadata_lines.append(f"Носитель: {chunk['carrier']}")
+
+        if chunk.get('prolongation'):
+            metadata_lines.append(f"Пролонгация: {chunk['prolongation']}")
+
+        # Combine source + metadata + text
+        chunk_parts = [source]
+
+        if metadata_lines:
+            metadata_block = "Метаданные: " + " | ".join(metadata_lines)
+            chunk_parts.append(metadata_block)
+
+        chunk_parts.append(chunk['text'])
+
+        formatted.append("\n".join(chunk_parts))
 
     return "\n\n---\n\n".join(formatted)
 
