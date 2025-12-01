@@ -25,7 +25,7 @@ async def get_sheet_data(
     range_notation: Optional[str] = None
 ) -> List[List[Any]]:
     """
-    Fetch data from Google Sheets asynchronously.
+    Fetch data from Google Sheets asynchronously with timeout protection.
 
     Args:
         spreadsheet_id: Google Spreadsheet ID (defaults to config)
@@ -36,6 +36,7 @@ async def get_sheet_data(
         List of rows, where each row is a list of cell values
 
     Raises:
+        asyncio.TimeoutError: If fetch exceeds configured timeout
         Exception: If API call fails
     """
     spreadsheet_id = spreadsheet_id or settings.GOOGLE_SPREADSHEET_ID
@@ -54,9 +55,25 @@ async def get_sheet_data(
         return result.get('values', [])
 
     try:
-        data = await loop.run_in_executor(_executor, _fetch)
-        logger.info(f"Fetched {len(data)} rows from Google Sheets")
+        # Add asyncio-level timeout protection (5 seconds buffer on top of HTTP timeout)
+        timeout = settings.GOOGLE_API_TIMEOUT_SECONDS + 5
+        logger.debug(f"Fetching sheet data with {timeout}s timeout...")
+
+        data = await asyncio.wait_for(
+            loop.run_in_executor(_executor, _fetch),
+            timeout=timeout
+        )
+
+        logger.info(f"✅ Fetched {len(data)} rows from Google Sheets")
         return data
+
+    except asyncio.TimeoutError:
+        error_msg = (
+            f"Google Sheets fetch timed out after {timeout}s. "
+            f"Try increasing GOOGLE_API_TIMEOUT_SECONDS in .env"
+        )
+        logger.error(error_msg)
+        raise asyncio.TimeoutError(error_msg)
 
     except Exception as e:
         logger.error(f"Failed to fetch sheet data: {e}")

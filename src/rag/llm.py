@@ -35,8 +35,21 @@ class GeminiLLM(BaseChatModel):
     def __init__(self, **kwargs):
         """Initialize Gemini LLM."""
         super().__init__(**kwargs)
-        self.client = genai.Client(api_key=settings.GOOGLE_API_KEY)
-        logger.info(f"Initialized Gemini LLM with model: {self.model_name}")
+
+        # Configure proxy if GEMINI_PROXY_URL is set
+        if settings.GEMINI_PROXY_URL:
+            http_options = types.HttpOptions(base_url=settings.GEMINI_PROXY_URL)
+            self.client = genai.Client(
+                api_key=settings.GOOGLE_API_KEY,
+                http_options=http_options
+            )
+            logger.info(
+                f"Initialized Gemini LLM with model: {self.model_name} "
+                f"via proxy: {settings.GEMINI_PROXY_URL}"
+            )
+        else:
+            self.client = genai.Client(api_key=settings.GOOGLE_API_KEY)
+            logger.info(f"Initialized Gemini LLM with model: {self.model_name}")
 
     @property
     def _llm_type(self) -> str:

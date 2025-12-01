@@ -1,16 +1,18 @@
 """
 Google Docs API Integration
 
-Async wrapper for extracting text from Google Docs.
+Async wrapper for extracting text from Google Docs and Drive files.
+Supports both native Google Docs and uploaded .docx files.
 """
 
 import asyncio
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
+from typing import Optional, Tuple
+from io import BytesIO
 
-from src.google_api.auth import get_docs_service
+from src.google_api.auth import get_docs_service, get_drive_service
 
 logger = logging.getLogger(__name__)
 
@@ -106,37 +108,173 @@ def extract_text_from_document(document: dict) -> str:
     return full_text.strip()
 
 
-async def extract_document_text(doc_url: str) -> Optional[str]:
+async def get_file_metadata(file_id: str) -> Optional[dict]:
     """
-    Extract plain text from Google Doc by URL.
+    Get file metadata from Google Drive to determine file type.
 
     Args:
-        doc_url: Google Docs URL or document ID
+        file_id: Google Drive file ID
 
     Returns:
-        Extracted text or None if extraction failed
+        File metadata dict or None if failed
     """
-    # Extract document ID from URL
-    doc_id = extract_doc_id(doc_url)
-    if not doc_id:
-        logger.error(f"Invalid document URL: {doc_url}")
-        return None
-
     loop = asyncio.get_event_loop()
 
     def _fetch():
-        """Synchronous fetch function to run in executor."""
+        """Synchronous fetch function."""
+        service = get_drive_service()
+        return service.files().get(
+            fileId=file_id,
+            fields='id,name,mimeType'
+        ).execute()
+
+    try:
+        metadata = await loop.run_in_executor(_executor, _fetch)
+        logger.debug(
+            f"File {file_id}: {metadata.get('name')} "
+            f"(type: {metadata.get('mimeType')})"
+        )
+        return metadata
+    except Exception as e:
+        logger.error(f"Failed to get metadata for file {file_id}: {e}")
+        return None
+
+
+async def extract_text_from_docx(file_id: str) -> Optional[str]:
+    """
+    Extract text from .docx file by downloading and parsing.
+
+    Args:
+        file_id: Google Drive file ID
+
+    Returns:
+        Extracted text or None if failed
+    """
+    loop = asyncio.get_event_loop()
+
+    def _download_and_extract():
+        """Download .docx file and extract text."""
+        try:
+            import docx
+        except ImportError:
+            logger.error(
+                "python-docx library not found. "
+                "Install with: pip install python-docx"
+            )
+            return None
+
+        service = get_drive_service()
+
+        # Download file content
+        request = service.files().get_media(fileId=file_id)
+        file_content = request.execute()
+
+        # Parse .docx using python-docx
+        doc = docx.Document(BytesIO(file_content))
+
+        # Extract text from all paragraphs
+        text_parts = []
+        for paragraph in doc.paragraphs:
+            text_parts.append(paragraph.text)
+
+        # Extract text from tables
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    text_parts.append(cell.text)
+
+        full_text = '\n'.join(text_parts)
+        return full_text.strip()
+
+    try:
+        text = await loop.run_in_executor(_executor, _download_and_extract)
+        if text:
+            logger.info(f"Extracted {len(text)} characters from .docx file {file_id}")
+        return text
+    except Exception as e:
+        logger.error(f"Failed to extract text from .docx file {file_id}: {e}")
+        return None
+
+
+async def extract_text_from_google_doc(doc_id: str) -> Optional[str]:
+    """
+    Extract text from native Google Doc.
+
+    Args:
+        doc_id: Google Doc ID
+
+    Returns:
+        Extracted text or None if failed
+    """
+    loop = asyncio.get_event_loop()
+
+    def _fetch():
+        """Synchronous fetch function."""
         service = get_docs_service()
         document = service.documents().get(documentId=doc_id).execute()
         return extract_text_from_document(document)
 
     try:
         text = await loop.run_in_executor(_executor, _fetch)
-        logger.info(f"Extracted {len(text)} characters from document {doc_id}")
+        logger.info(f"Extracted {len(text)} characters from Google Doc {doc_id}")
         return text
-
     except Exception as e:
-        logger.error(f"Failed to extract text from {doc_url}: {e}")
+        logger.error(f"Failed to extract text from Google Doc {doc_id}: {e}")
+        return None
+
+
+async def extract_document_text(doc_url: str) -> Optional[str]:
+    """
+    Extract plain text from Google Doc or Drive file by URL.
+
+    Automatically detects file type and uses appropriate extraction method:
+    - Native Google Docs → Google Docs API
+    - .docx/.doc files → Google Drive export to text
+
+    Args:
+        doc_url: Google Docs/Drive URL or file ID
+
+    Returns:
+        Extracted text or None if extraction failed
+    """
+    # Extract file ID from URL
+    file_id = extract_doc_id(doc_url)
+    if not file_id:
+        logger.error(f"Invalid document URL: {doc_url}")
+        return None
+
+    # Get file metadata to determine type
+    metadata = await get_file_metadata(file_id)
+    if not metadata:
+        logger.warning(
+            f"Could not get metadata for {file_id}, "
+            f"attempting as Google Doc..."
+        )
+        # Fallback: try as Google Doc
+        return await extract_text_from_google_doc(file_id)
+
+    mime_type = metadata.get('mimeType', '')
+    file_name = metadata.get('name', 'unknown')
+
+    # Route to appropriate extraction method based on MIME type
+    if mime_type == 'application/vnd.google-apps.document':
+        # Native Google Doc
+        logger.debug(f"Processing as Google Doc: {file_name}")
+        return await extract_text_from_google_doc(file_id)
+
+    elif mime_type in [
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',  # .docx
+        'application/msword',  # .doc
+    ]:
+        # Microsoft Word document (uploaded to Drive)
+        logger.debug(f"Processing as Word document: {file_name}")
+        return await extract_text_from_docx(file_id)
+
+    else:
+        logger.error(
+            f"Unsupported document type for {file_name}: {mime_type}. "
+            f"Supported types: Google Docs, .docx, .doc"
+        )
         return None
 
 

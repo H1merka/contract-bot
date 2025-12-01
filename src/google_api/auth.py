@@ -9,6 +9,8 @@ from pathlib import Path
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build, Resource
+from google_auth_httplib2 import AuthorizedHttp
+import httplib2
 
 from src.config import settings
 
@@ -56,38 +58,59 @@ def get_credentials() -> service_account.Credentials:
 
 def get_sheets_service() -> Resource:
     """
-    Get Google Sheets API service.
+    Get Google Sheets API service with custom timeout.
 
     Returns:
         Google Sheets API service resource
     """
     credentials = get_credentials()
-    service = build('sheets', 'v4', credentials=credentials)
-    logger.debug("Created Google Sheets service")
+
+    # Create HTTP client with custom timeout and authorization
+    http = httplib2.Http(timeout=settings.GOOGLE_API_TIMEOUT_SECONDS)
+    authorized_http = AuthorizedHttp(credentials, http=http)
+
+    service = build('sheets', 'v4', http=authorized_http)
+    logger.debug(
+        f"Created Google Sheets service (timeout: {settings.GOOGLE_API_TIMEOUT_SECONDS}s)"
+    )
     return service
 
 
 def get_docs_service() -> Resource:
     """
-    Get Google Docs API service.
+    Get Google Docs API service with custom timeout.
 
     Returns:
         Google Docs API service resource
     """
     credentials = get_credentials()
-    service = build('docs', 'v1', credentials=credentials)
-    logger.debug("Created Google Docs service")
+
+    # Create HTTP client with custom timeout and authorization
+    http = httplib2.Http(timeout=settings.GOOGLE_API_TIMEOUT_SECONDS)
+    authorized_http = AuthorizedHttp(credentials, http=http)
+
+    service = build('docs', 'v1', http=authorized_http)
+    logger.debug(
+        f"Created Google Docs service (timeout: {settings.GOOGLE_API_TIMEOUT_SECONDS}s)"
+    )
     return service
 
 
 def get_drive_service() -> Resource:
     """
-    Get Google Drive API service.
+    Get Google Drive API service with custom timeout.
 
     Returns:
         Google Drive API service resource
     """
     credentials = get_credentials()
-    service = build('drive', 'v3', credentials=credentials)
-    logger.debug("Created Google Drive service")
+
+    # Create HTTP client with custom timeout and authorization
+    http = httplib2.Http(timeout=settings.GOOGLE_API_TIMEOUT_SECONDS)
+    authorized_http = AuthorizedHttp(credentials, http=http)
+
+    service = build('drive', 'v3', http=authorized_http)
+    logger.debug(
+        f"Created Google Drive service (timeout: {settings.GOOGLE_API_TIMEOUT_SECONDS}s)"
+    )
     return service

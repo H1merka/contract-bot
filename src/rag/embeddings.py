@@ -33,8 +33,21 @@ class GeminiEmbeddings(Embeddings):
             model_name: Gemini embedding model name (defaults to config)
         """
         self.model_name = model_name or settings.GEMINI_EMBEDDING_MODEL
-        self.client = genai.Client(api_key=settings.GOOGLE_API_KEY)
-        logger.info(f"Initialized Gemini embeddings with model: {self.model_name}")
+
+        # Configure proxy if GEMINI_PROXY_URL is set
+        if settings.GEMINI_PROXY_URL:
+            http_options = types.HttpOptions(base_url=settings.GEMINI_PROXY_URL)
+            self.client = genai.Client(
+                api_key=settings.GOOGLE_API_KEY,
+                http_options=http_options
+            )
+            logger.info(
+                f"Initialized Gemini embeddings with model: {self.model_name} "
+                f"via proxy: {settings.GEMINI_PROXY_URL}"
+            )
+        else:
+            self.client = genai.Client(api_key=settings.GOOGLE_API_KEY)
+            logger.info(f"Initialized Gemini embeddings with model: {self.model_name}")
 
     async def _embed_single(self, text: str, task_type: str) -> List[float]:
         """

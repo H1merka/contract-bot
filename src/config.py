@@ -92,6 +92,21 @@ class Settings(BaseSettings):
         description="Temperature for LLM responses (0.0-2.0)"
     )
 
+    GEMINI_PROXY_URL: str = Field(
+        default="",
+        description="Proxy URL for Gemini API to bypass regional restrictions (optional)"
+    )
+
+    # =========================================================================
+    # Google API Timeouts
+    # =========================================================================
+    GOOGLE_API_TIMEOUT_SECONDS: int = Field(
+        default=300,
+        ge=30,
+        le=600,
+        description="Timeout for Google Sheets/Docs API requests (seconds)"
+    )
+
     # =========================================================================
     # Indexing Configuration
     # =========================================================================
