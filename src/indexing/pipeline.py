@@ -55,6 +55,9 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
     total_contracts = 0
     processed_contracts = 0
     total_chunks = 0
+    texts_extracted = 0
+    texts_failed = 0
+    contracts_indexed = 0
     errors = []
 
     try:
@@ -77,8 +80,18 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
         # Step 2: Process each contract
         for contract_data in contracts_data:
             try:
-                await index_single_contract(contract_data)
+                result = await index_single_contract(contract_data)
                 processed_contracts += 1
+
+                # Track statistics
+                if result.get("text_extracted"):
+                    texts_extracted += 1
+                elif result.get("text_extraction_attempted"):
+                    texts_failed += 1
+
+                if result.get("chunks_indexed"):
+                    contracts_indexed += 1
+                    total_chunks += result.get("chunks_count", 0)
 
                 # Update progress every 10 contracts
                 if processed_contracts % 10 == 0:
@@ -90,7 +103,9 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
                             processed_rows=processed_contracts
                         )
                     logger.info(
-                        f"Progress: {processed_contracts}/{total_contracts} contracts"
+                        f"Progress: {processed_contracts}/{total_contracts} contracts | "
+                        f"Texts: {texts_extracted} extracted, {texts_failed} failed | "
+                        f"Indexed: {contracts_indexed} contracts, {total_chunks} chunks"
                     )
 
             except Exception as e:
@@ -115,13 +130,20 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
             "status": "completed",
             "total_contracts": total_contracts,
             "processed_contracts": processed_contracts,
+            "texts_extracted": texts_extracted,
+            "texts_failed": texts_failed,
+            "contracts_indexed": contracts_indexed,
+            "total_chunks": total_chunks,
             "errors": len(errors),
             "duration_seconds": duration
         }
 
         logger.info(
-            f"Indexing completed: {processed_contracts}/{total_contracts} "
-            f"contracts in {duration:.1f}s"
+            f"✅ Indexing completed in {duration:.1f}s:\n"
+            f"   📄 Contracts: {processed_contracts}/{total_contracts}\n"
+            f"   📝 Texts extracted: {texts_extracted} (failed: {texts_failed})\n"
+            f"   🔍 Indexed: {contracts_indexed} contracts with {total_chunks} chunks\n"
+            f"   ⚠️  Errors: {len(errors)}"
         )
 
         return result
@@ -144,7 +166,7 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
         }
 
 
-async def index_single_contract(contract_data: dict) -> bool:
+async def index_single_contract(contract_data: dict) -> dict:
     """
     Index a single contract.
 
@@ -152,12 +174,23 @@ async def index_single_contract(contract_data: dict) -> bool:
         contract_data: Contract data from Google Sheets
 
     Returns:
-        True if successful, False otherwise
+        Dictionary with indexing results:
+        - text_extracted: bool
+        - text_extraction_attempted: bool
+        - chunks_indexed: bool
+        - chunks_count: int
     """
     org_name = contract_data["organization_name"]
     contract_number = contract_data["contract_number"]
 
     logger.debug(f"Indexing contract {contract_number} for {org_name}")
+
+    result = {
+        "text_extracted": False,
+        "text_extraction_attempted": False,
+        "chunks_indexed": False,
+        "chunks_count": 0,
+    }
 
     async for session in get_session():
         # Step 1: Get or create organization
@@ -223,6 +256,7 @@ async def index_single_contract(contract_data: dict) -> bool:
         # Step 3: Extract full text from Google Doc (if URL provided)
         doc_url = contract_data.get("google_doc_url")
         if doc_url and not contract.full_text_extracted:
+            result["text_extraction_attempted"] = True
             full_text = await extract_document_text(doc_url)
             if full_text:
                 await ContractRepository.update_contract_text(
@@ -230,11 +264,17 @@ async def index_single_contract(contract_data: dict) -> bool:
                     contract.id,
                     full_text
                 )
+                result["text_extracted"] = True
+                logger.debug(
+                    f"✅ Extracted {len(full_text)} chars from {contract_number}"
+                )
             else:
-                logger.warning(f"Failed to extract text for {contract_number}")
+                logger.warning(f"❌ Failed to extract text for {contract_number}")
                 full_text = None
         else:
             full_text = contract.full_text
+            if full_text:
+                result["text_extracted"] = True
 
         # Step 4: Chunk and index document
         if full_text and not contract.chunks_indexed:
@@ -262,8 +302,10 @@ async def index_single_contract(contract_data: dict) -> bool:
 
                 if indexed_count > 0:
                     await ContractRepository.mark_contract_indexed(session, contract.id)
-                    logger.info(
-                        f"Indexed {indexed_count} chunks for contract {contract_number}"
+                    result["chunks_indexed"] = True
+                    result["chunks_count"] = indexed_count
+                    logger.debug(
+                        f"✅ Indexed {indexed_count} chunks for {contract_number}"
                     )
 
-        return True
+        return result

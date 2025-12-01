@@ -67,25 +67,26 @@ def parse_contract_row(row: List[Any], headers: List[str]) -> Optional[Dict[str,
     """
     Parse a contract row from Google Sheets into a dictionary.
 
-    Expected columns (based on spec):
-    0. Тип документа (document_type)
-    1. Номер договора (contract_number)
-    2. Дата договора (contract_date)
-    3. Организация (organization_name)
-    4. Номер основного договора (parent_contract_number)
-    5. Вид услуг (service_type)
-    6. Статус (status)
-    7. Носитель (carrier)
-    8. Сумма (amount)
-    9. Ссылка на документ (google_doc_url)
-    10. Срок действия (validity_period)
-    11. Пролонгация (prolongation)
-    12. Папка-источник (folder_source)
-    13. Скан (scan_url)
-    14. Дата подписания (signing_date)
-    15. Комментарии (comments)
-    16. Проект (project)
-    17. Ответственный (responsible_person)
+    ACTUAL columns structure (as of 2025-12-01):
+    0. Название организации (organization_name)
+    1. Ответственный (responsible_person)
+    2. Тип документа (document_type)
+    3. Номер (contract_number)
+    4. Дата (contract_date)
+    5. Доп. Согл. к какому договору (parent_contract_number)
+    6. Тип услуги (service_type)
+    7. Статус документа (status)
+    8. Носитель (carrier)
+    9. сумма (руб) (amount)
+    10. Ссылка на документ (google_doc_url) ← CRITICAL!
+    11. Срок действия (validity_period)
+    12. Пролонгация (prolongation)
+    13. Папка/Источник (folder_source)
+    14. СКАН (scan_url)
+    15. Дата подписания (signing_date)
+    16. Коментарии (comments)
+    17. Проект (project)
+    18. Перенос сроков конечной даты (optional, not used)
 
     Args:
         row: List of cell values
@@ -94,7 +95,7 @@ def parse_contract_row(row: List[Any], headers: List[str]) -> Optional[Dict[str,
     Returns:
         Dictionary with parsed contract data, or None if invalid
     """
-    if not row or len(row) < 4:  # Minimum: type, number, date, organization
+    if not row or len(row) < 4:  # Minimum: organization, responsible, type, number
         return None
 
     try:
@@ -122,31 +123,31 @@ def parse_contract_row(row: List[Any], headers: List[str]) -> Optional[Dict[str,
             if not value or value.strip() == "":
                 return None
             try:
-                # Remove spaces and replace comma with dot
-                clean_value = value.replace(" ", "").replace(",", ".")
+                # Remove 'р.' prefix, spaces and replace comma with dot
+                clean_value = str(value).replace("р.", "").replace(" ", "").replace(",", ".")
                 return float(clean_value)
             except (ValueError, AttributeError):
                 return None
 
         contract_data = {
-            "document_type": get_cell(0, "").strip(),
-            "contract_number": get_cell(1, "").strip(),
-            "contract_date": parse_date(get_cell(2, "")),
-            "organization_name": get_cell(3, "").strip(),
-            "parent_contract_number": get_cell(4, "").strip() or None,
-            "service_type": get_cell(5, "").strip() or None,
-            "status": get_cell(6, "").strip() or None,
-            "carrier": get_cell(7, "").strip() or None,
-            "amount": parse_float(get_cell(8, "")),
-            "google_doc_url": get_cell(9, "").strip() or None,
-            "validity_period": get_cell(10, "").strip() or None,
-            "prolongation": get_cell(11, "").strip() or None,
-            "folder_source": get_cell(12, "").strip() or None,
-            "scan_url": get_cell(13, "").strip() or None,
-            "signing_date": parse_date(get_cell(14, "")),
-            "comments": get_cell(15, "").strip() or None,
-            "project": get_cell(16, "").strip() or None,
-            "responsible_person": get_cell(17, "").strip() or None,
+            "organization_name": get_cell(0, "").strip(),
+            "responsible_person": get_cell(1, "").strip() or None,
+            "document_type": get_cell(2, "").strip(),
+            "contract_number": get_cell(3, "").strip(),
+            "contract_date": parse_date(get_cell(4, "")),
+            "parent_contract_number": get_cell(5, "").strip() or None,
+            "service_type": get_cell(6, "").strip() or None,
+            "status": get_cell(7, "").strip() or None,
+            "carrier": get_cell(8, "").strip() or None,
+            "amount": parse_float(get_cell(9, "")),
+            "google_doc_url": get_cell(10, "").strip() or None,  # CORRECTED: was 9, now 10
+            "validity_period": get_cell(11, "").strip() or None,
+            "prolongation": get_cell(12, "").strip() or None,
+            "folder_source": get_cell(13, "").strip() or None,
+            "scan_url": get_cell(14, "").strip() or None,
+            "signing_date": parse_date(get_cell(15, "")),
+            "comments": get_cell(16, "").strip() or None,
+            "project": get_cell(17, "").strip() or None,
         }
 
         # Validate required fields
@@ -159,6 +160,48 @@ def parse_contract_row(row: List[Any], headers: List[str]) -> Optional[Dict[str,
     except Exception as e:
         logger.error(f"Failed to parse contract row: {e}, row: {row}")
         return None
+
+
+def validate_sheet_structure(headers: List[str]) -> bool:
+    """
+    Validate that Google Sheets structure matches expected format.
+
+    Args:
+        headers: First row from Google Sheets
+
+    Returns:
+        True if structure is valid, False otherwise
+    """
+    # Expected headers (critical columns)
+    expected_critical = {
+        0: "Название организации",
+        3: "Номер",
+        10: "Ссылка на документ",
+    }
+
+    issues = []
+    for idx, expected_header in expected_critical.items():
+        if idx >= len(headers):
+            issues.append(f"Missing column {idx} ({expected_header})")
+        elif expected_header.lower() not in headers[idx].lower():
+            issues.append(
+                f"Column {idx} mismatch: expected '{expected_header}', "
+                f"got '{headers[idx]}'"
+            )
+
+    if issues:
+        logger.warning(
+            "⚠️  Google Sheets structure validation failed:\n"
+            + "\n".join(f"   - {issue}" for issue in issues)
+        )
+        logger.warning(
+            "   If structure changed, update column mapping in "
+            "src/google_api/sheets.py:parse_contract_row()"
+        )
+        return False
+
+    logger.debug("✅ Google Sheets structure validated successfully")
+    return True
 
 
 async def get_all_contracts() -> List[Dict[str, Any]]:
@@ -176,6 +219,10 @@ async def get_all_contracts() -> List[Dict[str, Any]]:
 
     # First row is headers
     headers = data[0] if data else []
+
+    # Validate structure (warning only, not blocking)
+    validate_sheet_structure(headers)
+
     contracts = []
 
     # Parse each row (skip header)
