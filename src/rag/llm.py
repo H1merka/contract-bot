@@ -28,13 +28,20 @@ class GeminiLLM(BaseChatModel):
     Uses Gemini models for text generation.
     """
 
-    model_name: str = Field(default_factory=lambda: settings.GEMINI_LLM_MODEL)
-    temperature: float = Field(default_factory=lambda: settings.GEMINI_TEMPERATURE)
+    model_name: str = Field(default="")
+    temperature: float = Field(default=0.3)
     client: Any = Field(default=None, exclude=True)
 
-    def __init__(self, **kwargs):
+    def __init__(self, model_name: Optional[str] = None, temperature: Optional[float] = None, **kwargs):
         """Initialize Gemini LLM."""
-        super().__init__(**kwargs)
+        # Set default values from settings if not provided
+        if model_name is None:
+            model_name = settings.GEMINI_LLM_MODEL
+        if temperature is None:
+            temperature = settings.GEMINI_TEMPERATURE
+
+        # Initialize parent with explicit values
+        super().__init__(model_name=model_name, temperature=temperature, **kwargs)
 
         # Configure proxy if GEMINI_PROXY_URL is set
         if settings.GEMINI_PROXY_URL:
@@ -59,7 +66,7 @@ class GeminiLLM(BaseChatModel):
     def _convert_messages(
         self,
         messages: List[BaseMessage]
-    ) -> tuple[Optional[str], List[dict]]:
+    ) -> tuple[Optional[str], str]:
         """
         Convert LangChain messages to Gemini format.
 
@@ -67,26 +74,22 @@ class GeminiLLM(BaseChatModel):
             messages: List of LangChain messages
 
         Returns:
-            Tuple of (system_instruction, gemini_messages)
+            Tuple of (system_instruction, user_message)
         """
         system_instruction = None
-        gemini_messages = []
+        user_message = ""
 
         for msg in messages:
             if isinstance(msg, SystemMessage):
                 system_instruction = msg.content
             elif isinstance(msg, HumanMessage):
-                gemini_messages.append({
-                    "role": "user",
-                    "parts": [msg.content]
-                })
+                user_message = msg.content
             elif isinstance(msg, AIMessage):
-                gemini_messages.append({
-                    "role": "model",
-                    "parts": [msg.content]
-                })
+                # For simplicity, we'll skip AI messages in the conversion
+                # since we're doing single-turn generation
+                pass
 
-        return system_instruction, gemini_messages
+        return system_instruction, user_message
 
     def _generate(
         self,
@@ -107,12 +110,12 @@ class GeminiLLM(BaseChatModel):
         Returns:
             ChatResult with generated message
         """
-        system_instruction, gemini_messages = self._convert_messages(messages)
+        system_instruction, user_message = self._convert_messages(messages)
 
         try:
             response = self.client.models.generate_content(
                 model=self.model_name,
-                contents=gemini_messages,
+                contents=user_message,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     temperature=self.temperature,
@@ -157,14 +160,14 @@ class GeminiLLM(BaseChatModel):
         Returns:
             ChatResult with generated message
         """
-        system_instruction, gemini_messages = self._convert_messages(messages)
+        system_instruction, user_message = self._convert_messages(messages)
         limiter = get_llm_limiter()
 
         try:
             async def _do_generate():
                 response = await self.client.aio.models.generate_content(
                     model=self.model_name,
-                    contents=gemini_messages,
+                    contents=user_message,
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
                         temperature=self.temperature,
