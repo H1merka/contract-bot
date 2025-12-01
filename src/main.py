@@ -161,6 +161,7 @@ def main():
     # Admin commands (outside conversation)
     application.add_handler(CommandHandler("reindex", admin.cmd_reindex))
     application.add_handler(CommandHandler("reset", admin.cmd_reset))
+    application.add_handler(CommandHandler("debug", admin.cmd_debug))
     application.add_handler(
         CallbackQueryHandler(admin.handle_reset_confirm, pattern=r"^reset_")
     )

@@ -126,6 +126,7 @@ Admin users (configured in `ADMIN_USER_IDS`):
 
 - `/reindex` - Reindex all contracts from Google Sheets
 - `/reset` - **⚠️ DANGER**: Delete all data and reset database
+- `/debug` - Show Qdrant client debug info and collections status
 
 ### Example Conversation
 

@@ -32,14 +32,17 @@ async def handle_organization_input(
     Handle user input with organization name.
 
     Performs semantic search and shows results.
+    Falls back to SQL search if vector search fails.
     """
     query = update.message.text.strip()
     logger.info(f"Organization search query: {query}")
 
     await update.message.reply_text("Ищу организацию...")
 
+    matches = []
+
     try:
-        # Get embeddings and search
+        # Try vector search first
         embeddings = get_embeddings()
         query_embedding = await embeddings.aembed_query(query)
 
@@ -49,30 +52,58 @@ async def handle_organization_input(
             score_threshold=0.3
         )
 
-        if not matches:
-            await update.message.reply_text(
-                f"Организация «{query}» не найдена.\n\n"
-                "Попробуйте другое название или проверьте, "
-                "что данные проиндексированы командой /reindex"
-            )
-            return WAITING_FOR_ORG
-
-        # Show results
-        keyboard = create_organization_selection_keyboard(matches)
-        await update.message.reply_text(
-            f"Найдено организаций: {len(matches)}\n"
-            "Выберите нужную:",
-            reply_markup=keyboard
-        )
-
-        return CONFIRMING_ORG
+        if matches:
+            logger.info(f"Found {len(matches)} organizations via vector search")
+        else:
+            logger.warning("Vector search returned no results, trying SQL fallback")
 
     except Exception as e:
-        logger.error(f"Organization search failed: {e}", exc_info=True)
+        logger.error(f"Vector search failed: {e}, falling back to SQL search")
+
+    # Fallback to SQL search if vector search failed or returned no results
+    if not matches:
+        try:
+            async for session in get_session():
+                sql_results = await OrganizationRepository.search_by_alias(
+                    session,
+                    query,
+                    limit=5
+                )
+
+                # Convert SQL results to match vector search format
+                for org in sql_results:
+                    matches.append({
+                        "organization_id": org.id,
+                        "canonical_name": org.canonical_name,
+                        "aliases": [],
+                        "responsible_person": org.responsible_person,
+                        "score": 0.8  # Fake score for SQL results
+                    })
+
+                if matches:
+                    logger.info(f"Found {len(matches)} organizations via SQL fallback")
+
+        except Exception as e:
+            logger.error(f"SQL fallback search also failed: {e}", exc_info=True)
+
+    # Show results or error message
+    if not matches:
         await update.message.reply_text(
-            "Произошла ошибка при поиске. Попробуйте ещё раз."
+            f"Организация «{query}» не найдена.\n\n"
+            "Попробуйте другое название или проверьте, "
+            "что данные проиндексированы командой /reindex"
         )
         return WAITING_FOR_ORG
+
+    # Show results
+    keyboard = create_organization_selection_keyboard(matches)
+    await update.message.reply_text(
+        f"Найдено организаций: {len(matches)}\n"
+        "Выберите нужную:",
+        reply_markup=keyboard
+    )
+
+    return CONFIRMING_ORG
 
 
 async def handle_org_selection(

@@ -58,6 +58,8 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
     texts_extracted = 0
     texts_failed = 0
     contracts_indexed = 0
+    organizations_created = 0
+    organizations_indexed = 0
     errors = []
 
     try:
@@ -92,6 +94,12 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
                 if result.get("chunks_indexed"):
                     contracts_indexed += 1
                     total_chunks += result.get("chunks_count", 0)
+
+                if result.get("organization_created"):
+                    organizations_created += 1
+
+                if result.get("organization_indexed"):
+                    organizations_indexed += 1
 
                 # Update progress every 10 contracts
                 if processed_contracts % 10 == 0:
@@ -134,12 +142,15 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
             "texts_failed": texts_failed,
             "contracts_indexed": contracts_indexed,
             "total_chunks": total_chunks,
+            "organizations_created": organizations_created,
+            "organizations_indexed": organizations_indexed,
             "errors": len(errors),
             "duration_seconds": duration
         }
 
         logger.info(
             f"✅ Indexing completed in {duration:.1f}s:\n"
+            f"   🏢 Organizations: {organizations_created} created, {organizations_indexed} indexed in Qdrant\n"
             f"   📄 Contracts: {processed_contracts}/{total_contracts}\n"
             f"   📝 Texts extracted: {texts_extracted} (failed: {texts_failed})\n"
             f"   🔍 Indexed: {contracts_indexed} contracts with {total_chunks} chunks\n"
@@ -190,6 +201,8 @@ async def index_single_contract(contract_data: dict) -> dict:
         "text_extraction_attempted": False,
         "chunks_indexed": False,
         "chunks_count": 0,
+        "organization_created": False,
+        "organization_indexed": False,
     }
 
     async for session in get_session():
@@ -203,6 +216,7 @@ async def index_single_contract(contract_data: dict) -> dict:
                 canonical_name=org_name,
                 responsible_person=contract_data.get("responsible_person")
             )
+            result["organization_created"] = True
 
             # Generate and add aliases
             alias_gen = AliasGenerator()
@@ -214,13 +228,17 @@ async def index_single_contract(contract_data: dict) -> dict:
             org_text = f"{org_name} {' '.join([a[0] for a in aliases])}"
             org_embedding = await embeddings.aembed_query(org_text)
 
-            await index_organization(
+            indexed = await index_organization(
                 organization_id=org.id,
                 canonical_name=org_name,
                 aliases=[a[0] for a in aliases],
                 embedding=org_embedding,
                 responsible_person=contract_data.get("responsible_person")
             )
+
+            if indexed:
+                result["organization_indexed"] = True
+                logger.debug(f"✅ Indexed organization {org_name} (ID: {org.id}) in Qdrant")
 
         # Step 2: Create or update contract in database
         existing_contract = await ContractRepository.get_contract_by_number(

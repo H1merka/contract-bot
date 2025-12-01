@@ -8,7 +8,13 @@ import logging
 import uuid
 from typing import List, Dict, Optional
 
-from qdrant_client.models import Filter, FieldCondition, MatchValue, PointStruct
+from qdrant_client.models import (
+    Filter,
+    FieldCondition,
+    MatchValue,
+    PointStruct,
+    ScoredPoint
+)
 
 from src.vector_store.client import get_qdrant_client
 from src.vector_store.collections import (
@@ -38,15 +44,18 @@ async def search_organization(
     client = get_qdrant_client()
 
     try:
-        results = client.search(
+        # Qdrant Client embedded mode: use query_points method
+        # Note: This is a synchronous call even in async function
+        # because embedded Qdrant client doesn't have async methods
+        results = client.query_points(
             collection_name=ORGANIZATIONS_COLLECTION,
-            query_vector=query_vector,
+            query=query_vector,
             limit=top_k,
             score_threshold=score_threshold
         )
 
         matches = []
-        for hit in results:
+        for hit in results.points:
             matches.append({
                 "organization_id": hit.payload["organization_id"],
                 "canonical_name": hit.payload["canonical_name"],
@@ -55,11 +64,17 @@ async def search_organization(
                 "score": hit.score
             })
 
-        logger.debug(f"Organization search found {len(matches)} matches")
+        logger.debug(f"Organization search found {len(matches)} matches (vector search)")
         return matches
 
+    except AttributeError as e:
+        logger.error(
+            f"Qdrant query_points method not available: {e}. "
+            f"Available methods: {[m for m in dir(client) if not m.startswith('_')]}"
+        )
+        return []
     except Exception as e:
-        logger.error(f"Organization search failed: {e}")
+        logger.error(f"Organization search failed: {e}", exc_info=True)
         return []
 
 
@@ -94,16 +109,16 @@ async def search_contract_chunks(
             ]
         )
 
-        results = client.search(
+        results = client.query_points(
             collection_name=CONTRACT_CHUNKS_COLLECTION,
-            query_vector=query_vector,
+            query=query_vector,
             query_filter=organization_filter,
             limit=top_k,
             score_threshold=score_threshold
         )
 
         chunks = []
-        for hit in results:
+        for hit in results.points:
             chunks.append({
                 "text": hit.payload["chunk_text"],
                 "contract_number": hit.payload["contract_number"],
@@ -115,12 +130,18 @@ async def search_contract_chunks(
 
         logger.debug(
             f"Contract chunk search found {len(chunks)} matches "
-            f"for organization {organization_id}"
+            f"for organization {organization_id} (vector search)"
         )
         return chunks
 
+    except AttributeError as e:
+        logger.error(
+            f"Qdrant query_points method not available: {e}. "
+            f"Available methods: {[m for m in dir(client) if not m.startswith('_')]}"
+        )
+        return []
     except Exception as e:
-        logger.error(f"Contract chunk search failed: {e}")
+        logger.error(f"Contract chunk search failed: {e}", exc_info=True)
         return []
 
 

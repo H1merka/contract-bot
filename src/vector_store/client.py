@@ -148,3 +148,77 @@ def get_collection_info(collection_name: str) -> dict:
     except Exception as e:
         logger.error(f"Failed to get collection info for {collection_name}: {e}")
         return {"error": str(e)}
+
+
+def get_all_collections_info() -> dict:
+    """
+    Get information about all collections.
+
+    Returns:
+        Dictionary with info about all collections
+    """
+    client = get_qdrant_client()
+
+    try:
+        collections = client.get_collections()
+        result = {
+            "total_collections": len(collections.collections),
+            "collections": []
+        }
+
+        for collection in collections.collections:
+            info = get_collection_info(collection.name)
+            result["collections"].append(info)
+
+        logger.info(
+            f"Qdrant collections: {result['total_collections']} total, "
+            f"{sum(c.get('points_count', 0) for c in result['collections'])} total points"
+        )
+
+        return result
+
+    except Exception as e:
+        logger.error(f"Failed to get collections info: {e}")
+        return {"error": str(e)}
+
+
+def debug_qdrant_client() -> dict:
+    """
+    Debug Qdrant client to check available methods and status.
+
+    Returns:
+        Dictionary with debug information
+    """
+    client = get_qdrant_client()
+
+    try:
+        # Get all public methods
+        methods = [m for m in dir(client) if not m.startswith('_')]
+
+        # Check if critical methods exist
+        critical_methods = ['search', 'upsert', 'delete', 'get_collection', 'get_collections']
+        available_methods = {method: hasattr(client, method) for method in critical_methods}
+
+        # Get collections info
+        collections_info = get_all_collections_info()
+
+        result = {
+            "client_type": type(client).__name__,
+            "available_methods": available_methods,
+            "all_methods_count": len(methods),
+            "collections": collections_info
+        }
+
+        logger.info(
+            f"Qdrant Client Debug:\n"
+            f"  Type: {result['client_type']}\n"
+            f"  Methods: {result['all_methods_count']}\n"
+            f"  Critical methods available: {all(available_methods.values())}\n"
+            f"  Collections: {collections_info.get('total_collections', 0)}"
+        )
+
+        return result
+
+    except Exception as e:
+        logger.error(f"Failed to debug Qdrant client: {e}", exc_info=True)
+        return {"error": str(e)}

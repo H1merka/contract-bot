@@ -11,7 +11,7 @@ from src.config import settings
 from src.bot.keyboards import create_admin_confirmation_keyboard
 from src.indexing.pipeline import run_full_indexing
 from src.database.connection import reset_database
-from src.vector_store.client import reset_collections
+from src.vector_store.client import reset_collections, debug_qdrant_client, get_all_collections_info
 
 logger = logging.getLogger(__name__)
 
@@ -128,3 +128,61 @@ async def handle_reset_confirm(
             await query.edit_message_text(
                 f"Ошибка при сбросе данных: {e}"
             )
+
+
+async def cmd_debug(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Handle /debug command (admin only).
+
+    Shows Qdrant client debug information and collections status.
+    """
+    user_id = update.effective_user.id
+
+    if not is_admin(user_id):
+        await update.message.reply_text("У вас нет прав для этой команды.")
+        return
+
+    logger.info(f"Admin {user_id} requested debug info")
+
+    await update.message.reply_text("Собираю информацию о Qdrant...")
+
+    try:
+        # Get debug info
+        debug_info = debug_qdrant_client()
+
+        if "error" in debug_info:
+            await update.message.reply_text(
+                f"Ошибка при получении debug информации:\n{debug_info['error']}"
+            )
+            return
+
+        # Get collections info
+        collections_info = get_all_collections_info()
+
+        # Format message
+        message = f"🔍 Qdrant Debug Info\n\n"
+        message += f"Client Type: {debug_info['client_type']}\n"
+        message += f"Methods Count: {debug_info['all_methods_count']}\n\n"
+
+        message += f"Critical Methods:\n"
+        for method, available in debug_info['available_methods'].items():
+            status = "✅" if available else "❌"
+            message += f"  {status} {method}\n"
+
+        message += f"\n📊 Collections ({collections_info.get('total_collections', 0)}):\n"
+        for coll in collections_info.get('collections', []):
+            if "error" in coll:
+                message += f"  ❌ {coll.get('name', 'unknown')}: {coll['error']}\n"
+            else:
+                message += f"  • {coll['name']}\n"
+                message += f"    Points: {coll.get('points_count', 0)}\n"
+                message += f"    Vectors: {coll.get('vectors_count', 0)}\n"
+                message += f"    Status: {coll.get('status', 'unknown')}\n"
+
+        await update.message.reply_text(message)
+
+    except Exception as e:
+        logger.error(f"Debug command failed: {e}", exc_info=True)
+        await update.message.reply_text(
+            f"Ошибка при выполнении debug: {e}"
+        )
