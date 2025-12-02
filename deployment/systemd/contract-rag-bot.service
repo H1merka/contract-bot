@@ -1,0 +1,61 @@
+[Unit]
+Description=Contract RAG Telegram Bot with Webhook Server
+Documentation=https://github.com/your-org/contract-rag-bot
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+
+# CRITICAL FIX FOR SYSTEMD: Explicit working directory
+WorkingDirectory=/opt/contract-rag-bot
+
+# CRITICAL FIX FOR SYSTEMD: Load environment from .env file
+# This ensures all environment variables are loaded correctly
+EnvironmentFile=/opt/contract-rag-bot/.env
+
+# Python environment
+Environment="PATH=/opt/contract-rag-bot/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="PYTHONUNBUFFERED=1"
+Environment="PYTHONDONTWRITEBYTECODE=1"
+
+# Start command
+ExecStart=/opt/contract-rag-bot/venv/bin/python -m src.main
+
+# CRITICAL FIX FOR SYSTEMD: Автоматический перезапуск при падении
+Restart=on-failure
+RestartSec=10
+StartLimitInterval=300
+StartLimitBurst=5
+
+# CRITICAL FIX FOR SYSTEMD: Увеличенные таймауты для медленных операций
+# Индексация может занимать много времени
+TimeoutStartSec=120
+TimeoutStopSec=60
+
+# CRITICAL FIX FOR SYSTEMD: Правильное завершение процессов
+# mixed mode позволяет корректно завершить и основной процесс, и дочерние
+KillMode=mixed
+KillSignal=SIGTERM
+
+# Логирование в systemd journal
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=contract-rag-bot
+
+# Лимиты ресурсов
+MemoryMax=2G
+CPUQuota=200%
+LimitNOFILE=65536
+
+# CRITICAL FIX FOR SYSTEMD: Watchdog для автоматического перезапуска при зависании
+# Если процесс зависнет более чем на 180 секунд, systemd перезапустит его
+# ПРИМЕЧАНИЕ: Требует поддержки в приложении (sd_notify)
+# Можно раскомментировать после добавления поддержки watchdog в код
+# WatchdogSec=180
+# NotifyAccess=main
+
+[Install]
+WantedBy=multi-user.target

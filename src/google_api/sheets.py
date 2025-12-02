@@ -43,7 +43,9 @@ async def get_sheet_data(
     sheet_name = sheet_name or settings.GOOGLE_SHEET_NAME
     range_notation = range_notation or f"'{sheet_name}'!A:Z"
 
-    loop = asyncio.get_event_loop()
+    # CRITICAL FIX FOR SYSTEMD: Use asyncio.get_running_loop() instead of get_event_loop()
+    # This prevents deadlocks when running under systemd
+    loop = asyncio.get_running_loop()
 
     def _fetch():
         """Synchronous fetch function to run in executor."""

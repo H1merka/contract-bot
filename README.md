@@ -216,11 +216,19 @@ project-agent/
 │   ├── TESTING.md           # Testing guide
 │   └── DEPLOYMENT.md        # Deployment guide
 │
+├── deployment/              # 🆕 Deployment configurations
+│   ├── systemd/            # systemd service files
+│   │   ├── contract-rag-bot.service
+│   │   └── README.md
+│   └── README.md           # Deployment instructions
+│
 ├── scripts/                 # Utility scripts
-│   └── test_connection.py   # Test API connections
+│   ├── test_connection.py   # Test API connections
+│   └── healthcheck.sh      # 🆕 Health check script
 │
 ├── requirements.txt         # Python dependencies
 ├── .env.example            # Environment template
+├── SYSTEMD_FIX.md          # 🆕 systemd troubleshooting guide
 └── README.md               # This file
 ```
 

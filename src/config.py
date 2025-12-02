@@ -5,11 +5,17 @@ Manages all configuration settings using pydantic-settings.
 Environment variables are loaded from .env file.
 """
 
+import os
 from pathlib import Path
 from typing import List
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# CRITICAL FIX FOR SYSTEMD: Calculate absolute path to .env file
+# This ensures .env is found regardless of working directory
+_PROJECT_ROOT = Path(__file__).parent.parent
+_ENV_FILE = _PROJECT_ROOT / ".env"
 
 
 class Settings(BaseSettings):
@@ -150,7 +156,8 @@ class Settings(BaseSettings):
     # Pydantic Configuration
     # =========================================================================
     model_config = SettingsConfigDict(
-        env_file=".env",
+        # CRITICAL FIX FOR SYSTEMD: Use absolute path to .env
+        env_file=str(_ENV_FILE),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore"

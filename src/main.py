@@ -6,6 +6,9 @@ Initializes and runs the Telegram bot with all services.
 
 import asyncio
 import logging
+import os
+import sys
+from pathlib import Path
 
 from telegram import Update
 from telegram.ext import (
@@ -101,11 +104,32 @@ def main():
     """
     Main function to run the bot.
     """
+    # =========================================================================
+    # CRITICAL FIX FOR SYSTEMD: Set event loop policy
+    # =========================================================================
+    # This prevents deadlocks when running under systemd
+    if sys.platform == 'win32':
+        # Windows-specific policy
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    else:
+        # Unix: use default policy but ensure it's set
+        asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
+
+    # =========================================================================
+    # CRITICAL FIX FOR SYSTEMD: Ensure working directory is correct
+    # =========================================================================
+    # Change to project root to ensure .env file is found
+    project_root = Path(__file__).parent.parent
+    os.chdir(project_root)
+    logger.info(f"Working directory: {os.getcwd()}")
+
     # Setup logging
     setup_logging(log_level="INFO")
     logger.info("Starting Contract RAG Telegram Bot...")
-    logger.info(f"Bot version: 1.0.0")
+    logger.info(f"Bot version: 1.1.0")
     logger.info(f"Python Telegram Bot: Async mode")
+    logger.info(f"Python version: {sys.version}")
+    logger.info(f"Event loop policy: {asyncio.get_event_loop_policy().__class__.__name__}")
 
     # Create application
     application = (
@@ -172,10 +196,16 @@ def main():
     logger.info("Bot is running. Press Ctrl+C to stop.")
 
     # Run bot with polling
-    application.run_polling(
-        allowed_updates=Update.ALL_TYPES,
-        drop_pending_updates=True
-    )
+    try:
+        application.run_polling(
+            allowed_updates=Update.ALL_TYPES,
+            drop_pending_updates=True
+        )
+    except KeyboardInterrupt:
+        logger.info("Received interrupt signal, shutting down gracefully...")
+    except Exception as e:
+        logger.error(f"Fatal error in main loop: {e}", exc_info=True)
+        raise
 
 
 if __name__ == "__main__":

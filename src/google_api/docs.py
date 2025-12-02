@@ -118,7 +118,8 @@ async def get_file_metadata(file_id: str) -> Optional[dict]:
     Returns:
         File metadata dict or None if failed
     """
-    loop = asyncio.get_event_loop()
+    # CRITICAL FIX FOR SYSTEMD: Use get_running_loop() instead of get_event_loop()
+    loop = asyncio.get_running_loop()
 
     def _fetch():
         """Synchronous fetch function."""
@@ -150,7 +151,8 @@ async def extract_text_from_docx(file_id: str) -> Optional[str]:
     Returns:
         Extracted text or None if failed
     """
-    loop = asyncio.get_event_loop()
+    # CRITICAL FIX FOR SYSTEMD: Use get_running_loop() instead of get_event_loop()
+    loop = asyncio.get_running_loop()
 
     def _download_and_extract():
         """Download .docx file and extract text."""
@@ -206,7 +208,8 @@ async def extract_text_from_google_doc(doc_id: str) -> Optional[str]:
     Returns:
         Extracted text or None if failed
     """
-    loop = asyncio.get_event_loop()
+    # CRITICAL FIX FOR SYSTEMD: Use get_running_loop() instead of get_event_loop()
+    loop = asyncio.get_running_loop()
 
     def _fetch():
         """Synchronous fetch function."""
@@ -292,7 +295,8 @@ async def get_document_metadata(doc_url: str) -> Optional[dict]:
     if not doc_id:
         return None
 
-    loop = asyncio.get_event_loop()
+    # CRITICAL FIX FOR SYSTEMD: Use get_running_loop() instead of get_event_loop()
+    loop = asyncio.get_running_loop()
 
     def _fetch():
         """Synchronous fetch function to run in executor."""

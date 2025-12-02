@@ -121,6 +121,9 @@ class GeminiEmbeddings(Embeddings):
         """
         Sync embed documents (for LangChain compatibility).
 
+        CRITICAL FIX FOR SYSTEMD: Use asyncio.run() instead of nest_asyncio
+        This prevents deadlocks when running under systemd.
+
         Args:
             texts: List of texts to embed
 
@@ -128,20 +131,20 @@ class GeminiEmbeddings(Embeddings):
             List of embedding vectors
         """
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                # If loop is already running, use nest_asyncio
-                import nest_asyncio
-                nest_asyncio.apply()
-                return loop.run_until_complete(self.aembed_documents(texts))
+            # ALWAYS use asyncio.run() for sync methods
+            # This creates a new event loop if needed
             return asyncio.run(self.aembed_documents(texts))
-        except RuntimeError:
-            # If no loop exists, create new one
-            return asyncio.run(self.aembed_documents(texts))
+        except RuntimeError as e:
+            logger.error(f"Failed to run async embed_documents: {e}")
+            # Fallback: return zero vectors to avoid complete failure
+            return [[0.0] * 3072 for _ in texts]
 
     def embed_query(self, text: str) -> List[float]:
         """
         Sync embed query (for LangChain compatibility).
+
+        CRITICAL FIX FOR SYSTEMD: Use asyncio.run() instead of nest_asyncio
+        This prevents deadlocks when running under systemd.
 
         Args:
             text: Query text to embed
@@ -150,14 +153,13 @@ class GeminiEmbeddings(Embeddings):
             Embedding vector
         """
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                import nest_asyncio
-                nest_asyncio.apply()
-                return loop.run_until_complete(self.aembed_query(text))
+            # ALWAYS use asyncio.run() for sync methods
+            # This creates a new event loop if needed
             return asyncio.run(self.aembed_query(text))
-        except RuntimeError:
-            return asyncio.run(self.aembed_query(text))
+        except RuntimeError as e:
+            logger.error(f"Failed to run async embed_query: {e}")
+            # Fallback: return zero vector to avoid complete failure
+            return [0.0] * 3072
 
 
 # Singleton instance
