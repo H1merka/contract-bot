@@ -153,6 +153,21 @@ class Settings(BaseSettings):
     )
 
     # =========================================================================
+    # Incremental Indexing Configuration
+    # =========================================================================
+    ENABLE_INCREMENTAL_INDEXING: bool = Field(
+        default=True,
+        description="Enable incremental indexing (reindex only changed rows)"
+    )
+
+    INCREMENTAL_MAX_ROWS: int = Field(
+        default=50,
+        ge=1,
+        le=500,
+        description="Maximum rows for incremental indexing (fallback to full if exceeded)"
+    )
+
+    # =========================================================================
     # Pydantic Configuration
     # =========================================================================
     model_config = SettingsConfigDict(

@@ -167,6 +167,7 @@ def parse_contract_row(row: List[Any], headers: List[str]) -> Optional[Dict[str,
             "signing_date": parse_date(get_cell(15, "")),
             "comments": get_cell(16, "").strip() or None,
             "project": get_cell(17, "").strip() or None,
+            "deadline_extension": get_cell(18, "").strip() or None,
         }
 
         # Validate required fields

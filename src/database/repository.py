@@ -276,6 +276,73 @@ class ContractRepository:
         logger.warning(f"Deleted {deleted_count} contracts")
         return deleted_count
 
+    @staticmethod
+    async def get_contract_by_row(
+        session: AsyncSession,
+        row_number: int
+    ) -> Optional[Contract]:
+        """
+        Get contract by spreadsheet row number.
+
+        Args:
+            session: Database session
+            row_number: Row number in Google Sheets (1-indexed)
+
+        Returns:
+            Contract instance or None
+        """
+        query = select(Contract).where(Contract.spreadsheet_row_id == row_number)
+        result = await session.execute(query)
+        return result.scalar_one_or_none()
+
+    @staticmethod
+    async def search_by_document_url(
+        session: AsyncSession,
+        document_id: str
+    ) -> List[Contract]:
+        """
+        Find all contracts that reference a specific Google Doc/Drive file.
+
+        Args:
+            session: Database session
+            document_id: Google Doc/Drive file ID
+
+        Returns:
+            List of contracts with this document
+        """
+        # Search in google_doc_url field
+        query = select(Contract).where(
+            Contract.google_doc_url.contains(document_id)
+        )
+        result = await session.execute(query)
+        return list(result.scalars().all())
+
+    @staticmethod
+    async def delete_contract(
+        session: AsyncSession,
+        contract_id: int
+    ) -> bool:
+        """
+        Delete a specific contract.
+
+        Args:
+            session: Database session
+            contract_id: Contract ID to delete
+
+        Returns:
+            True if deleted, False if not found
+        """
+        stmt = delete(Contract).where(Contract.id == contract_id)
+        result = await session.execute(stmt)
+        await session.commit()
+
+        if result.rowcount > 0:
+            logger.info(f"Deleted contract ID {contract_id}")
+            return True
+        else:
+            logger.warning(f"Contract ID {contract_id} not found for deletion")
+            return False
+
 
 class IndexingLogRepository:
     """Repository for IndexingLog operations."""

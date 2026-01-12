@@ -6,11 +6,15 @@ Supports both native Google Docs and uploaded .docx files.
 """
 
 import asyncio
+import gc
 import logging
+import os
 import re
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 from io import BytesIO
+from pathlib import Path
 
 from google import genai
 from google.genai import types
@@ -18,11 +22,52 @@ from google.genai import types
 from src.google_api.auth import get_docs_service, get_drive_service
 from src.config import settings
 from src.utils.rate_limiter import get_llm_limiter
+from src.utils.memory_monitor import log_memory_usage
 
 logger = logging.getLogger(__name__)
 
 # Thread pool for running sync Google API calls asynchronously
 _executor = ThreadPoolExecutor(max_workers=4)
+
+# Singleton Gemini client for PDF processing (to prevent memory leaks)
+_pdf_client: Optional[genai.Client] = None
+
+# Memory optimization: use temp files for PDFs larger than 10MB
+PDF_MEMORY_THRESHOLD = 10 * 1024 * 1024  # 10MB in bytes
+
+# Limit concurrent PDF processing to prevent memory overload
+# Maximum 2 PDFs can be processed simultaneously
+_pdf_processing_semaphore = asyncio.Semaphore(2)
+
+
+def get_pdf_client() -> genai.Client:
+    """
+    Get singleton Gemini client for PDF processing.
+
+    Creates client only once and reuses it for all PDF operations.
+    This prevents memory leaks from creating multiple client instances.
+
+    Returns:
+        Gemini Client instance
+    """
+    global _pdf_client
+
+    if _pdf_client is None:
+        # Configure proxy if GEMINI_PROXY_URL is set
+        if settings.GEMINI_PROXY_URL:
+            http_options = types.HttpOptions(base_url=settings.GEMINI_PROXY_URL)
+            _pdf_client = genai.Client(
+                api_key=settings.GOOGLE_API_KEY,
+                http_options=http_options
+            )
+            logger.info(
+                f"Initialized PDF Gemini client (singleton) via proxy: {settings.GEMINI_PROXY_URL}"
+            )
+        else:
+            _pdf_client = genai.Client(api_key=settings.GOOGLE_API_KEY)
+            logger.info("Initialized PDF Gemini client (singleton)")
+
+    return _pdf_client
 
 
 def extract_doc_id(url: str) -> Optional[str]:
@@ -65,6 +110,47 @@ def extract_doc_id(url: str) -> Optional[str]:
 
     logger.warning(f"Could not extract document ID from: {url}")
     return None
+
+
+def extract_urls_from_text(text: str) -> list[str]:
+    """
+    Extract Google Drive URLs from text.
+
+    Finds all Google Docs/Drive URLs in a text string (e.g., from comments field).
+    Supports the same URL formats as extract_doc_id().
+
+    Args:
+        text: Text potentially containing Google Drive URLs
+
+    Returns:
+        List of found URLs (empty list if none found)
+    """
+    if not text or text.strip() == "":
+        return []
+
+    # Patterns for Google Drive URLs
+    patterns = [
+        r'https://docs\.google\.com/document/d/[a-zA-Z0-9_-]+(?:/[^\s]*)?',
+        r'https://drive\.google\.com/file/d/[a-zA-Z0-9_-]+(?:/[^\s]*)?',
+    ]
+
+    urls = []
+    for pattern in patterns:
+        matches = re.findall(pattern, text)
+        urls.extend(matches)
+
+    # Remove duplicates while preserving order
+    seen = set()
+    unique_urls = []
+    for url in urls:
+        if url not in seen:
+            seen.add(url)
+            unique_urls.append(url)
+
+    if unique_urls:
+        logger.debug(f"Found {len(unique_urls)} Google Drive URLs in text")
+
+    return unique_urls
 
 
 def extract_text_from_document(document: dict) -> str:
@@ -146,15 +232,18 @@ async def get_file_metadata(file_id: str) -> Optional[dict]:
         return None
 
 
-async def _download_pdf_from_drive(file_id: str) -> Optional[bytes]:
+async def _download_pdf_from_drive(file_id: str) -> Optional[Union[bytes, str]]:
     """
     Download PDF file from Google Drive.
+
+    For small PDFs (<10MB), returns bytes directly.
+    For large PDFs (>=10MB), saves to temp file and returns file path.
 
     Args:
         file_id: Google Drive file ID
 
     Returns:
-        PDF file bytes or None if failed
+        PDF file bytes (small files) or temp file path (large files), or None if failed
     """
     # CRITICAL FIX FOR SYSTEMD: Use get_running_loop() instead of get_event_loop()
     loop = asyncio.get_running_loop()
@@ -187,8 +276,28 @@ async def _download_pdf_from_drive(file_id: str) -> Optional[bytes]:
         request = service.files().get_media(fileId=file_id)
         file_content = request.execute()
 
-        logger.info(f"Downloaded {len(file_content)} bytes from PDF '{file_name}'")
-        return file_content
+        # Memory optimization: use temp file for large PDFs
+        if file_size >= PDF_MEMORY_THRESHOLD:
+            # Save to temporary file to reduce memory footprint
+            temp_fd, temp_path = tempfile.mkstemp(suffix='.pdf', prefix='contract_')
+            try:
+                os.write(temp_fd, file_content)
+                os.close(temp_fd)
+                logger.info(
+                    f"Downloaded {len(file_content)} bytes from PDF '{file_name}' "
+                    f"(saved to temp file: {temp_path})"
+                )
+                return temp_path
+            except Exception as e:
+                # Clean up on error
+                os.close(temp_fd)
+                if os.path.exists(temp_path):
+                    os.unlink(temp_path)
+                raise
+        else:
+            # Small files: keep in memory
+            logger.info(f"Downloaded {len(file_content)} bytes from PDF '{file_name}' (in-memory)")
+            return file_content
 
     try:
         pdf_bytes = await loop.run_in_executor(_executor, _download)
@@ -212,114 +321,150 @@ async def extract_text_from_pdf(file_id: str) -> Optional[str]:
     3. Waits for processing
     4. Extracts text using Gemini's vision capabilities
 
+    Uses semaphore to limit concurrent PDF processing (max 2 simultaneous)
+    to prevent memory overload.
+
     Args:
         file_id: Google Drive file ID
 
     Returns:
         Extracted text or None if failed
     """
-    logger.info(f"Starting PDF text extraction for file_id: {file_id}")
+    # Acquire semaphore to limit concurrent PDF processing
+    async with _pdf_processing_semaphore:
+        logger.info(
+            f"Starting PDF text extraction for file_id: {file_id} "
+            f"(semaphore: {_pdf_processing_semaphore._value} slots available)"
+        )
 
-    try:
-        # Step 1: Download PDF from Google Drive
-        pdf_bytes = await _download_pdf_from_drive(file_id)
-        if not pdf_bytes:
-            return None
+        temp_file_path = None
+        try:
+            # Log initial memory state
+            log_memory_usage("before PDF download")
 
-        # Step 2: Initialize Gemini client (with proxy support)
-        if settings.GEMINI_PROXY_URL:
-            http_options = types.HttpOptions(base_url=settings.GEMINI_PROXY_URL)
-            client = genai.Client(
-                api_key=settings.GOOGLE_API_KEY,
-                http_options=http_options
-            )
-            logger.debug(f"Using Gemini proxy: {settings.GEMINI_PROXY_URL}")
-        else:
-            client = genai.Client(api_key=settings.GOOGLE_API_KEY)
-
-        # Step 3: Upload PDF to Gemini Files API
-        logger.info("Uploading PDF to Gemini Files API...")
-        pdf_io = BytesIO(pdf_bytes)
-
-        # Use rate limiter for upload
-        limiter = get_llm_limiter()
-
-        async def _do_upload():
-            return await client.aio.files.upload(
-                file=pdf_io,
-                config=dict(mime_type='application/pdf')
-            )
-
-        uploaded_file = await limiter.execute_with_retry(_do_upload)
-        logger.info(f"PDF uploaded successfully: {uploaded_file.name}")
-
-        # Step 4: Wait for file processing (with timeout)
-        logger.info("Waiting for Gemini to process PDF...")
-        max_wait_time = 120  # 2 minutes timeout
-        wait_interval = 2  # Check every 2 seconds
-        elapsed_time = 0
-
-        while uploaded_file.state == 'PROCESSING':
-            if elapsed_time >= max_wait_time:
-                logger.error(f"PDF processing timeout after {max_wait_time}s")
+            # Step 1: Download PDF from Google Drive
+            pdf_data = await _download_pdf_from_drive(file_id)
+            if not pdf_data:
                 return None
 
-            await asyncio.sleep(wait_interval)
-            elapsed_time += wait_interval
+            log_memory_usage("after PDF download")
 
-            # Get updated file status
-            uploaded_file = await client.aio.files.get(name=uploaded_file.name)
-            logger.debug(f"PDF processing status: {uploaded_file.state} ({elapsed_time}s elapsed)")
+            # Step 2: Get singleton Gemini client (prevents memory leaks)
+            client = get_pdf_client()
+            logger.debug("Using singleton PDF Gemini client")
 
-        if uploaded_file.state == 'FAILED':
-            logger.error("PDF processing failed in Gemini")
-            return None
+            # Step 3: Prepare PDF for upload (handle both bytes and file path)
+            if isinstance(pdf_data, str):
+                # Large PDF saved to temp file
+                temp_file_path = pdf_data
+                logger.info(f"Uploading PDF from temp file: {temp_file_path}")
+                with open(temp_file_path, 'rb') as f:
+                    pdf_io = BytesIO(f.read())
+            else:
+                # Small PDF in memory
+                logger.info("Uploading PDF from memory...")
+                pdf_io = BytesIO(pdf_data)
 
-        logger.info(f"PDF processed successfully in {elapsed_time}s")
+            # Use rate limiter for upload
+            limiter = get_llm_limiter()
 
-        # Step 5: Extract text using Gemini
-        logger.info("Extracting text from PDF using Gemini...")
-
-        extraction_prompt = (
-            "Извлеки весь текст из этого PDF документа. "
-            "Сохрани структуру документа, включая заголовки, пункты, таблицы и списки. "
-            "Верни только текст без дополнительных комментариев."
-        )
-
-        async def _do_extract():
-            response = await client.aio.models.generate_content(
-                model=settings.GEMINI_LLM_MODEL,
-                contents=[
-                    types.Part.from_uri(
-                        file_uri=uploaded_file.uri,
-                        mime_type='application/pdf'
-                    ),
-                    extraction_prompt
-                ],
-                config=types.GenerateContentConfig(
-                    temperature=0.1  # Low temperature for accurate extraction
+            async def _do_upload():
+                return await client.aio.files.upload(
+                    file=pdf_io,
+                    config=dict(mime_type='application/pdf')
                 )
+
+            uploaded_file = await limiter.execute_with_retry(_do_upload)
+            logger.info(f"PDF uploaded successfully: {uploaded_file.name}")
+
+            # Step 4: Wait for file processing (with timeout)
+            logger.info("Waiting for Gemini to process PDF...")
+            max_wait_time = 120  # 2 minutes timeout
+            wait_interval = 2  # Check every 2 seconds
+            elapsed_time = 0
+
+            while uploaded_file.state == 'PROCESSING':
+                if elapsed_time >= max_wait_time:
+                    logger.error(f"PDF processing timeout after {max_wait_time}s")
+                    return None
+
+                await asyncio.sleep(wait_interval)
+                elapsed_time += wait_interval
+
+                # Get updated file status
+                uploaded_file = await client.aio.files.get(name=uploaded_file.name)
+                logger.debug(f"PDF processing status: {uploaded_file.state} ({elapsed_time}s elapsed)")
+
+            if uploaded_file.state == 'FAILED':
+                logger.error("PDF processing failed in Gemini")
+                return None
+
+            logger.info(f"PDF processed successfully in {elapsed_time}s")
+
+            # Step 5: Extract text using Gemini
+            logger.info("Extracting text from PDF using Gemini...")
+
+            extraction_prompt = (
+                "Извлеки весь текст из этого PDF документа. "
+                "Сохрани структуру документа, включая заголовки, пункты, таблицы и списки. "
+                "Верни только текст без дополнительных комментариев."
             )
-            return response
 
-        response = await limiter.execute_with_retry(_do_extract)
-        extracted_text = response.text if hasattr(response, 'text') else str(response)
+            async def _do_extract():
+                response = await client.aio.models.generate_content(
+                    model=settings.GEMINI_LLM_MODEL,
+                    contents=[
+                        types.Part.from_uri(
+                            file_uri=uploaded_file.uri,
+                            mime_type='application/pdf'
+                        ),
+                        extraction_prompt
+                    ],
+                    config=types.GenerateContentConfig(
+                        temperature=0.1  # Low temperature for accurate extraction
+                    )
+                )
+                return response
 
-        logger.info(
-            f"Successfully extracted {len(extracted_text)} characters from PDF "
-            f"(file_id: {file_id})"
-        )
+            response = await limiter.execute_with_retry(_do_extract)
+            extracted_text = response.text if hasattr(response, 'text') else str(response)
 
-        # Note: Uploaded files are automatically deleted after 48 hours by Gemini
-        return extracted_text.strip()
+            log_memory_usage("after PDF text extraction")
 
-    except ValueError as e:
-        # File too large or other validation error
-        logger.error(f"PDF validation error: {e}")
-        return None
-    except Exception as e:
-        logger.error(f"Failed to extract text from PDF {file_id}: {e}", exc_info=True)
-        return None
+            logger.info(
+                f"Successfully extracted {len(extracted_text)} characters from PDF "
+                f"(file_id: {file_id})"
+            )
+
+            # Note: Uploaded files are automatically deleted after 48 hours by Gemini
+            return extracted_text.strip()
+
+        except ValueError as e:
+            # File too large or other validation error
+            logger.error(f"PDF validation error: {e}")
+            return None
+        except Exception as e:
+            logger.error(f"Failed to extract text from PDF {file_id}: {e}", exc_info=True)
+            return None
+        finally:
+            # Cleanup: delete temp file and free memory
+            if temp_file_path and os.path.exists(temp_file_path):
+                try:
+                    os.unlink(temp_file_path)
+                    logger.debug(f"Deleted temp file: {temp_file_path}")
+                except Exception as e:
+                    logger.warning(f"Failed to delete temp file {temp_file_path}: {e}")
+
+            # Explicitly free memory to prevent memory leaks
+            if 'pdf_data' in locals():
+                del pdf_data
+            if 'pdf_io' in locals():
+                del pdf_io
+            gc.collect()
+            logger.debug("Released PDF memory (garbage collection triggered)")
+
+            # Log memory state after cleanup
+            log_memory_usage("after PDF cleanup")
 
 
 async def extract_text_from_docx(file_id: str) -> Optional[str]:

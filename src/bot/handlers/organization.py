@@ -76,7 +76,6 @@ async def handle_organization_input(
                         "organization_id": org.id,
                         "canonical_name": org.canonical_name,
                         "aliases": [],
-                        "responsible_person": org.responsible_person,
                         "score": 0.8  # Fake score for SQL results
                     })
 

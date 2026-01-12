@@ -60,7 +60,6 @@ async def search_organization(
                 "organization_id": hit.payload["organization_id"],
                 "canonical_name": hit.payload["canonical_name"],
                 "aliases": hit.payload.get("aliases", []),
-                "responsible_person": hit.payload.get("responsible_person"),
                 "score": hit.score
             })
 
@@ -135,6 +134,12 @@ async def search_contract_chunks(
                 "service_type": hit.payload.get("service_type"),
                 "carrier": hit.payload.get("carrier"),
                 "prolongation": hit.payload.get("prolongation"),
+                "responsible_person": hit.payload.get("responsible_person"),
+                # ✅ Additional metadata fields
+                "folder_source": hit.payload.get("folder_source"),
+                "comments": hit.payload.get("comments"),
+                "project": hit.payload.get("project"),
+                "deadline_extension": hit.payload.get("deadline_extension"),
             })
 
         logger.debug(
@@ -158,8 +163,7 @@ async def index_organization(
     organization_id: int,
     canonical_name: str,
     aliases: List[str],
-    embedding: List[float],
-    responsible_person: Optional[str] = None
+    embedding: List[float]
 ) -> bool:
     """
     Index organization in vector database.
@@ -169,7 +173,6 @@ async def index_organization(
         canonical_name: Canonical name
         aliases: List of all aliases
         embedding: Embedding vector for combined name + aliases
-        responsible_person: Optional responsible person
 
     Returns:
         True if successful, False otherwise
@@ -183,8 +186,7 @@ async def index_organization(
             payload={
                 "organization_id": organization_id,
                 "canonical_name": canonical_name,
-                "aliases": aliases,
-                "responsible_person": responsible_person
+                "aliases": aliases
             }
         )
 
@@ -249,6 +251,12 @@ async def index_contract_chunks(
                     "service_type": chunk.get("service_type"),
                     "carrier": chunk.get("carrier"),
                     "prolongation": chunk.get("prolongation"),
+                    "responsible_person": chunk.get("responsible_person"),
+                    # ✅ Additional metadata fields
+                    "folder_source": chunk.get("folder_source"),
+                    "comments": chunk.get("comments"),
+                    "project": chunk.get("project"),
+                    "deadline_extension": chunk.get("deadline_extension"),
                 }
             )
             points.append(point)

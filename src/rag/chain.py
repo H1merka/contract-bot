@@ -74,6 +74,25 @@ def format_chunks(chunks: List[Dict]) -> str:
         if chunk.get('prolongation'):
             metadata_lines.append(f"Пролонгация: {chunk['prolongation']}")
 
+        if chunk.get('responsible_person'):
+            metadata_lines.append(f"Ответственный: {chunk['responsible_person']}")
+
+        if chunk.get('folder_source'):
+            metadata_lines.append(f"Папка/Источник: {chunk['folder_source']}")
+
+        if chunk.get('project'):
+            metadata_lines.append(f"Проект: {chunk['project']}")
+
+        if chunk.get('deadline_extension'):
+            metadata_lines.append(f"Перенос сроков: {chunk['deadline_extension']}")
+
+        if chunk.get('comments'):
+            # Truncate comments if too long (keep first 150 chars)
+            comments_text = chunk['comments']
+            if len(comments_text) > 150:
+                comments_text = comments_text[:150] + "..."
+            metadata_lines.append(f"Комментарии: {comments_text}")
+
         # Combine source + metadata + text
         chunk_parts = [source]
 

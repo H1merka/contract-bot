@@ -29,6 +29,9 @@ nest-asyncio>=1.5.0,<2.0
 pydantic>=2.0,<3.0
 pydantic-settings>=2.0,<3.0
 
+# System Monitoring
+psutil>=5.9.0,<6.0
+
 # Development & Testing
 pytest>=7.0,<8.0
 pytest-asyncio>=0.21.0,<1.0

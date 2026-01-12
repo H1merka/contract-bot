@@ -7,8 +7,13 @@ Handles incoming webhook events from Google Apps Script.
 import logging
 from typing import Dict, Any
 
+from src.config import settings
 from src.webhooks.debouncer import get_debouncer
 from src.indexing.pipeline import run_full_indexing
+from src.indexing.incremental import (
+    index_contracts_by_rows,
+    index_contracts_by_document_id
+)
 
 logger = logging.getLogger(__name__)
 
@@ -18,24 +23,51 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
     Handle Google Sheets update event.
 
     Triggered after debounce period when spreadsheet is modified.
+    Uses incremental indexing if ENABLE_INCREMENTAL_INDEXING is true and edited_range is provided.
 
     Args:
         resource_id: Spreadsheet ID
-        metadata: Event metadata (sheet name, user, etc.)
+        metadata: Event metadata (sheet name, user, edited_range, etc.)
     """
     logger.info(f"Handling spreadsheet update: {resource_id}")
     logger.debug(f"Metadata: {metadata}")
 
     try:
-        # Trigger full reindexing
-        result = await run_full_indexing(trigger="webhook")
+        # Check if incremental indexing is enabled and edited_range is available
+        edited_range = metadata.get("edited_range")
 
-        if result["status"] == "completed":
-            logger.info(
-                f"Auto-reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
+        if settings.ENABLE_INCREMENTAL_INDEXING and edited_range:
+            # Use incremental indexing
+            logger.info(f"Using incremental indexing for range: {edited_range}")
+            result = await index_contracts_by_rows(
+                edited_range=edited_range,
+                trigger="webhook_incremental"
             )
+
+            if result["status"] == "completed":
+                logger.info(
+                    f"✅ Incremental indexing completed: "
+                    f"{result['contracts_indexed']}/{result['processed_contracts']} contracts indexed "
+                    f"from {result['total_rows']} rows in {result['duration_seconds']:.1f}s"
+                )
+            else:
+                logger.error(f"Incremental indexing failed: {result.get('error')}")
+
         else:
-            logger.error(f"Auto-reindex failed: {result.get('error')}")
+            # Fallback to full reindexing
+            if not settings.ENABLE_INCREMENTAL_INDEXING:
+                logger.info("Incremental indexing disabled, using full reindex")
+            else:
+                logger.warning("No edited_range in metadata, falling back to full reindex")
+
+            result = await run_full_indexing(trigger="webhook_full")
+
+            if result["status"] == "completed":
+                logger.info(
+                    f"Auto-reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
+                )
+            else:
+                logger.error(f"Auto-reindex failed: {result.get('error')}")
 
     except Exception as e:
         logger.error(f"Failed to handle spreadsheet update: {e}", exc_info=True)

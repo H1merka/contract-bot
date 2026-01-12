@@ -124,6 +124,7 @@ class Contract(Base):
     signing_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     comments: Mapped[str | None] = mapped_column(Text)
     project: Mapped[str | None] = mapped_column(String(200))
+    deadline_extension: Mapped[str | None] = mapped_column(String(200))
 
     # Processing status
     full_text_extracted: Mapped[bool] = mapped_column(Boolean, default=False)

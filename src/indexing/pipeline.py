@@ -25,7 +25,7 @@ from src.database.repository import (
     IndexingLogRepository
 )
 from src.google_api.sheets import get_all_contracts
-from src.google_api.docs import extract_document_text
+from src.google_api.docs import extract_document_text, extract_urls_from_text
 from src.indexing.chunker import LegalDocumentChunker
 from src.indexing.alias_generator import AliasGenerator
 from src.rag.embeddings import get_embeddings
@@ -232,8 +232,7 @@ async def index_single_contract(contract_data: dict) -> dict:
                 organization_id=org.id,
                 canonical_name=org_name,
                 aliases=[a[0] for a in aliases],
-                embedding=org_embedding,
-                responsible_person=contract_data.get("responsible_person")
+                embedding=org_embedding
             )
 
             if indexed:
@@ -266,6 +265,7 @@ async def index_single_contract(contract_data: dict) -> dict:
                 signing_date=contract_data.get("signing_date"),
                 comments=contract_data.get("comments"),
                 project=contract_data.get("project"),
+                deadline_extension=contract_data.get("deadline_extension"),
                 spreadsheet_row_id=contract_data.get("spreadsheet_row_id")
             )
         else:
@@ -294,6 +294,57 @@ async def index_single_contract(contract_data: dict) -> dict:
             if full_text:
                 result["text_extracted"] = True
 
+        # Step 3.5: Extract text from documents linked in comments field
+        comments_text = contract_data.get("comments")
+        if comments_text and not contract.full_text_extracted:
+            comment_urls = extract_urls_from_text(comments_text)
+            if comment_urls:
+                logger.debug(
+                    f"Found {len(comment_urls)} document URLs in comments for {contract_number}"
+                )
+
+                comments_extracted_texts = []
+                for comment_url in comment_urls:
+                    try:
+                        comment_doc_text = await extract_document_text(comment_url)
+                        if comment_doc_text:
+                            comments_extracted_texts.append(comment_doc_text)
+                            logger.debug(
+                                f"✅ Extracted {len(comment_doc_text)} chars from comment URL in {contract_number}"
+                            )
+                        else:
+                            logger.warning(
+                                f"❌ Failed to extract text from comment URL in {contract_number}: {comment_url}"
+                            )
+                    except Exception as e:
+                        logger.error(
+                            f"Error extracting text from comment URL {comment_url} in {contract_number}: {e}"
+                        )
+
+                # Append extracted comment texts to main full_text
+                if comments_extracted_texts:
+                    additional_text = "\n\n--- Дополнительные документы из комментариев ---\n\n" + \
+                                    "\n\n---\n\n".join(comments_extracted_texts)
+
+                    if full_text:
+                        # Append to existing text
+                        full_text = full_text + additional_text
+                    else:
+                        # Use as main text if no google_doc_url text was extracted
+                        full_text = additional_text
+
+                    # Update contract with combined text
+                    await ContractRepository.update_contract_text(
+                        session,
+                        contract.id,
+                        full_text
+                    )
+                    result["text_extracted"] = True
+                    logger.info(
+                        f"✅ Added {len(comments_extracted_texts)} comment document(s) to {contract_number}, "
+                        f"total text: {len(full_text)} chars"
+                    )
+
         # Step 4: Chunk and index document
         if full_text and not contract.chunks_indexed:
             chunker = LegalDocumentChunker()
@@ -317,6 +368,12 @@ async def index_single_contract(contract_data: dict) -> dict:
                         "service_type": contract_data.get("service_type"),
                         "carrier": contract_data.get("carrier"),
                         "prolongation": contract_data.get("prolongation"),
+                        "responsible_person": contract_data.get("responsible_person"),
+                        # ✅ Additional metadata fields
+                        "folder_source": contract_data.get("folder_source"),
+                        "comments": contract_data.get("comments"),
+                        "project": contract_data.get("project"),
+                        "deadline_extension": contract_data.get("deadline_extension"),
                     })
 
                 # Generate embeddings
