@@ -57,6 +57,19 @@ class WebhookServer:
             JSON response
         """
         try:
+            # Authenticate request if token is configured
+            if settings.WEBHOOK_SECRET_TOKEN:
+                auth_header = request.headers.get("Authorization", "")
+                expected_token = f"Bearer {settings.WEBHOOK_SECRET_TOKEN}"
+
+                if not auth_header or auth_header != expected_token:
+                    client_ip = request.remote
+                    logger.warning(f"Unauthorized webhook request from {client_ip}")
+                    return web.json_response(
+                        {"status": "error", "message": "Unauthorized"},
+                        status=401
+                    )
+
             # Parse JSON payload
             try:
                 event_data = await request.json()

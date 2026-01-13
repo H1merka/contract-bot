@@ -343,6 +343,25 @@ class ContractRepository:
             logger.warning(f"Contract ID {contract_id} not found for deletion")
             return False
 
+    @staticmethod
+    async def get_all_contracts_with_row_ids(
+        session: AsyncSession
+    ) -> List[tuple[int, Optional[int], str]]:
+        """
+        Get all contracts with their spreadsheet row IDs and contract numbers.
+
+        Returns:
+            List of tuples (contract_id, spreadsheet_row_id, contract_number)
+        """
+        query = select(
+            Contract.id,
+            Contract.spreadsheet_row_id,
+            Contract.contract_number
+        ).where(Contract.spreadsheet_row_id.is_not(None))
+
+        result = await session.execute(query)
+        return list(result.all())
+
 
 class IndexingLogRepository:
     """Repository for IndexingLog operations."""

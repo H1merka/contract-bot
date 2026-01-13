@@ -182,3 +182,71 @@ class LegalDocumentChunker:
             return match.group(1)
 
         return None
+
+    @staticmethod
+    def create_metadata_chunk(
+        contract_number: str,
+        metadata_fields: Dict[str, any]
+    ) -> Dict:
+        """
+        Create a single chunk from contract metadata.
+
+        Used when no document text is available - allows RAG to answer
+        questions based on contract metadata from Google Sheets.
+
+        Args:
+            contract_number: Contract number
+            metadata_fields: Dictionary of metadata fields
+
+        Returns:
+            Chunk dictionary with metadata text
+
+        Example:
+            >>> chunker = LegalDocumentChunker()
+            >>> metadata = {
+            ...     "organization_name": "ООО Тест",
+            ...     "amount": 100000,
+            ...     "status": "Действует"
+            ... }
+            >>> chunk = chunker.create_metadata_chunk("123", metadata)
+            >>> print(chunk["text"])
+            Организация: ООО Тест
+            Сумма (руб): 100000
+            Статус: Действует
+        """
+        # Собираем все непустые поля
+        parts = []
+
+        # Определяем читаемые названия полей
+        field_labels = {
+            "organization_name": "Организация",
+            "document_type": "Тип документа",
+            "contract_date": "Дата договора",
+            "amount": "Сумма (руб)",
+            "status": "Статус",
+            "service_type": "Тип услуги",
+            "validity_period": "Срок действия",
+            "signing_date": "Дата подписания",
+            "carrier": "Носитель",
+            "prolongation": "Пролонгация",
+            "responsible_person": "Ответственный",
+            "parent_contract_number": "Доп. соглашение к договору",
+            "comments": "Комментарии",
+            "project": "Проект",
+        }
+
+        # Собираем все заполненные поля
+        for field, label in field_labels.items():
+            value = metadata_fields.get(field)
+            if value:
+                parts.append(f"{label}: {value}")
+
+        metadata_text = "\n".join(parts)
+
+        return {
+            "text": metadata_text,
+            "section_hint": "Метаданные договора",
+            "chunk_index": 0,
+            "contract_number": contract_number,
+            "is_metadata_only": True
+        }

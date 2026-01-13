@@ -8,6 +8,7 @@ import asyncio
 import logging
 import os
 import sys
+import warnings
 from pathlib import Path
 
 from telegram import Update
@@ -105,6 +106,16 @@ def main():
     Main function to run the bot.
     """
     # =========================================================================
+    # Suppress non-critical warnings
+    # =========================================================================
+    # Suppress Pydantic ArbitraryTypeWarning from third-party libraries
+    warnings.filterwarnings(
+        "ignore",
+        category=UserWarning,
+        message=".*is not a Python type.*"
+    )
+
+    # =========================================================================
     # CRITICAL FIX FOR SYSTEMD: Set event loop policy
     # =========================================================================
     # This prevents deadlocks when running under systemd
@@ -124,7 +135,7 @@ def main():
     logger.info(f"Working directory: {os.getcwd()}")
 
     # Setup logging
-    setup_logging(log_level="INFO")
+    setup_logging(log_level="INFO")  # INFO level for production
     logger.info("Starting Contract RAG Telegram Bot...")
     logger.info(f"Bot version: 1.1.0")
     logger.info(f"Python Telegram Bot: Async mode")
@@ -176,7 +187,8 @@ def main():
             CommandHandler("help", start.cmd_help)
         ],
         per_user=True,
-        per_chat=True
+        per_chat=True,
+        per_message=False  # FIXED: Allows all handler types (Command, Message, Callback)
     )
 
     # Add handlers
@@ -194,13 +206,18 @@ def main():
     application.add_error_handler(error_handler)
 
     logger.info("Bot is running. Press Ctrl+C to stop.")
+    logger.info("Starting polling...")
 
     # Run bot with polling
     try:
+        logger.debug("Calling run_polling()...")
         application.run_polling(
             allowed_updates=Update.ALL_TYPES,
-            drop_pending_updates=True
+            drop_pending_updates=True,
+            poll_interval=1.0,  # Check for updates every second
+            timeout=30  # Request timeout
         )
+        logger.info("Polling stopped normally")
     except KeyboardInterrupt:
         logger.info("Received interrupt signal, shutting down gracefully...")
     except Exception as e:

@@ -57,6 +57,11 @@ WEBHOOK_PORT=8080
 # Время debounce в секундах (по умолчанию 60)
 DEBOUNCE_SECONDS=60
 
+# 🔒 БЕЗОПАСНОСТЬ: Секретный токен для аутентификации webhook (ОБЯЗАТЕЛЬНО в production!)
+# Генерация: openssl rand -hex 32
+# Google Apps Script должен отправлять: Authorization: Bearer <ваш_токен>
+WEBHOOK_SECRET_TOKEN=your_secret_token_here
+
 # ID таблицы Google Sheets с организациями
 SPREADSHEET_ID=your_spreadsheet_id_here
 ```
@@ -128,6 +133,13 @@ curl http://localhost:8080/webhook/health
 const WEBHOOK_URL = 'http://your-server-ip:8080/webhook';
 
 /**
+ * 🔒 Секретный токен для аутентификации
+ * ВАЖНО: Должен совпадать с WEBHOOK_SECRET_TOKEN в .env на сервере
+ * Генерируйте на сервере: openssl rand -hex 32
+ */
+const WEBHOOK_SECRET_TOKEN = 'your_secret_token_here';
+
+/**
  * Функция, вызываемая при изменении таблицы
  */
 function onSpreadsheetEdit(e) {
@@ -146,19 +158,30 @@ function onSpreadsheetEdit(e) {
     }
   };
 
-  // Отправляем webhook
+  // Отправляем webhook с аутентификацией
   try {
     const options = {
       method: 'post',
       contentType: 'application/json',
+      headers: {
+        'Authorization': 'Bearer ' + WEBHOOK_SECRET_TOKEN
+      },
       payload: JSON.stringify(payload),
       muteHttpExceptions: true
     };
 
     const response = UrlFetchApp.fetch(WEBHOOK_URL, options);
-    Logger.log('Webhook sent: ' + response.getContentText());
+    const responseCode = response.getResponseCode();
+
+    if (responseCode === 401) {
+      Logger.log('❌ Webhook authentication failed - check WEBHOOK_SECRET_TOKEN');
+    } else if (responseCode === 200) {
+      Logger.log('✅ Webhook sent successfully: ' + response.getContentText());
+    } else {
+      Logger.log('⚠️ Webhook sent with code ' + responseCode + ': ' + response.getContentText());
+    }
   } catch (error) {
-    Logger.log('Webhook error: ' + error);
+    Logger.log('❌ Webhook error: ' + error);
   }
 }
 
@@ -194,6 +217,7 @@ function setupTrigger() {
 
 ```javascript
 const WEBHOOK_URL = 'http://your-server-ip:8080/webhook';
+const WEBHOOK_SECRET_TOKEN = 'your_secret_token_here';
 
 function onDocumentEdit(e) {
   const doc = DocumentApp.getActiveDocument();
@@ -212,14 +236,121 @@ function onDocumentEdit(e) {
     const options = {
       method: 'post',
       contentType: 'application/json',
+      headers: {
+        'Authorization': 'Bearer ' + WEBHOOK_SECRET_TOKEN
+      },
       payload: JSON.stringify(payload),
       muteHttpExceptions: true
     };
 
-    UrlFetchApp.fetch(WEBHOOK_URL, options);
+    const response = UrlFetchApp.fetch(WEBHOOK_URL, options);
+    if (response.getResponseCode() === 401) {
+      Logger.log('❌ Authentication failed');
+    }
   } catch (error) {
-    Logger.log('Webhook error: ' + error);
+    Logger.log('❌ Webhook error: ' + error);
   }
+}
+```
+
+## 🔒 Безопасность
+
+### Аутентификация Bearer Token
+
+**⚠️ КРИТИЧНО:** Webhook-сервер открыт в интернете и может получать несанкционированные запросы. **ОБЯЗАТЕЛЬНО** используйте аутентификацию в production!
+
+#### Настройка аутентификации
+
+1. **Сгенерируйте секретный токен:**
+```bash
+openssl rand -hex 32
+# Пример вывода: a7f3c8e9d2b4f1a6c5e8d9b2a4f6c8e1d3b5a7c9e2f4a6c8e1d3b5a7c9e2f4a6
+```
+
+2. **Добавьте в `.env` на сервере:**
+```bash
+WEBHOOK_SECRET_TOKEN=a7f3c8e9d2b4f1a6c5e8d9b2a4f6c8e1d3b5a7c9e2f4a6c8e1d3b5a7c9e2f4a6
+```
+
+3. **Добавьте в Google Apps Script:**
+```javascript
+const WEBHOOK_SECRET_TOKEN = 'a7f3c8e9d2b4f1a6c5e8d9b2a4f6c8e1d3b5a7c9e2f4a6c8e1d3b5a7c9e2f4a6';
+```
+
+4. **Перезапустите бот для применения изменений:**
+```bash
+sudo systemctl restart contract-rag-bot
+```
+
+#### Как работает аутентификация
+
+- Google Apps Script отправляет заголовок: `Authorization: Bearer <token>`
+- Webhook-сервер проверяет токен перед обработкой запроса
+- Если токен неверный → возвращается ответ `401 Unauthorized`
+- Если токен отсутствует в `.env` → аутентификация отключена (НЕ РЕКОМЕНДУЕТСЯ!)
+
+#### Проверка защиты
+
+**Без токена (должно вернуть 401):**
+```bash
+curl -X POST http://your-server:8080/webhook \
+  -H "Content-Type: application/json" \
+  -d '{"event_type": "test"}'
+
+# Ответ: {"status": "error", "message": "Unauthorized"}
+```
+
+**С правильным токеном (должно работать):**
+```bash
+curl -X POST http://your-server:8080/webhook \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer your_secret_token_here" \
+  -d '{"event_type": "spreadsheet_update", "resource_id": "test"}'
+
+# Ответ: {"status": "success", ...}
+```
+
+### Дополнительные меры безопасности
+
+#### 1. Ограничение доступа по IP (Firewall)
+
+Разрешить webhook только с IP-адресов Google:
+```bash
+# UFW example
+sudo ufw allow from 64.18.0.0/20 to any port 8080 proto tcp
+sudo ufw allow from 64.233.160.0/19 to any port 8080 proto tcp
+sudo ufw allow from 66.102.0.0/20 to any port 8080 proto tcp
+sudo ufw allow from 66.249.80.0/20 to any port 8080 proto tcp
+# ... другие диапазоны Google
+```
+
+#### 2. HTTPS с SSL сертификатом
+
+Используйте nginx reverse proxy с Let's Encrypt:
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name your-domain.com;
+
+    ssl_certificate /etc/letsencrypt/live/your-domain.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/your-domain.com/privkey.pem;
+
+    location /webhook {
+        proxy_pass http://localhost:8080;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
+```
+
+#### 3. Rate Limiting
+
+Nginx rate limiting для защиты от DDoS:
+```nginx
+limit_req_zone $binary_remote_addr zone=webhook_limit:10m rate=10r/m;
+
+location /webhook {
+    limit_req zone=webhook_limit burst=5;
+    proxy_pass http://localhost:8080;
 }
 ```
 
@@ -228,6 +359,12 @@ function onDocumentEdit(e) {
 ### POST /webhook
 
 Принимает webhook события от Google Apps Script.
+
+**Заголовки (если аутентификация включена):**
+```
+Authorization: Bearer <ваш_секретный_токен>
+Content-Type: application/json
+```
 
 **Request:**
 ```json
@@ -717,9 +854,18 @@ pending_events = Gauge('pending_debounced_events', 'Pending debounced events')
 3. **Логировать все webhook события**
    - Уже реализовано в `handlers.py`
 
-4. **Использовать HTTPS в production**
+4. **🔒 ОБЯЗАТЕЛЬНО использовать аутентификацию в production**
+   ```bash
+   # В .env:
+   WEBHOOK_SECRET_TOKEN=your_generated_token_here
+   ```
+
+5. **Использовать HTTPS в production**
    - Настроить SSL сертификат
    - Использовать nginx/traefik reverse proxy
+
+6. **Ограничить доступ по IP (опционально)**
+   - Настроить firewall для разрешения только IP Google
 
 ### ❌ Не рекомендуется
 
@@ -732,8 +878,15 @@ pending_events = Gauge('pending_debounced_events', 'Pending debounced events')
 2. **Игнорировать ошибки callback**
    - Debouncer логирует ошибки, но нужен мониторинг
 
-3. **Публичный доступ без аутентификации**
-   - Добавить API ключ или токен проверку (будущая версия)
+3. **⚠️ ОПАСНО: Публичный доступ без аутентификации**
+   ```bash
+   # НИКОГДА НЕ ДЕЛАЙТЕ ТАК В PRODUCTION:
+   WEBHOOK_SECRET_TOKEN=  # пустой токен = отключенная аутентификация
+   ```
+   **Риски:** любой может отправить фейковые webhook и запустить переиндексацию, что может привести к:
+   - DoS атакам (истощение ресурсов)
+   - Порче данных (если злоумышленник найдет способ)
+   - Утечке информации о структуре данных
 
 ## Дополнительные ресурсы
 

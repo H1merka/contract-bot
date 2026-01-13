@@ -106,7 +106,12 @@ class Contract(Base):
 
     # Contract metadata from Google Sheets
     document_type: Mapped[str | None] = mapped_column(String(100), comment="Договор, Доп.соглашение")
-    contract_number: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    contract_number: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+        index=True,
+        comment="Auto-generated if empty: AUTO_ROW_{spreadsheet_row_id}"
+    )
     contract_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     parent_contract_number: Mapped[str | None] = mapped_column(
         String(100),
@@ -173,3 +178,44 @@ class IndexingLog(Base):
 
     def __repr__(self) -> str:
         return f"<IndexingLog(id={self.id}, status='{self.status}', started={self.started_at})>"
+
+
+class ResourceMonitoring(Base):
+    """
+    Resource monitoring state for polling service.
+
+    Tracks last known modification time of Google Drive resources
+    (spreadsheets, documents) to detect changes.
+    """
+    __tablename__ = "resource_monitoring"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    resource_id: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
+        unique=True,
+        index=True,
+        comment="Google Drive file ID"
+    )
+    resource_type: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        comment="spreadsheet, document, etc."
+    )
+    last_modified_time: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        comment="Last known modifiedTime from Drive API"
+    )
+    last_checked_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        server_default=func.now(),
+        comment="When we last checked this resource"
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    def __repr__(self) -> str:
+        return (
+            f"<ResourceMonitoring(id={self.id}, resource_id='{self.resource_id}', "
+            f"type='{self.resource_type}', last_modified={self.last_modified_time})>"
+        )

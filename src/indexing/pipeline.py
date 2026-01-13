@@ -34,6 +34,87 @@ from src.vector_store.search import index_organization, index_contract_chunks
 logger = logging.getLogger(__name__)
 
 
+def create_metadata_chunk(contract_data: dict, contract_id: int, organization_name: str) -> dict:
+    """
+    Create a searchable chunk from contract metadata (Google Sheets fields).
+
+    Used when google_doc_url is empty - allows RAG to answer questions
+    about contract metadata (amount, status, dates, etc.).
+
+    Args:
+        contract_data: Contract data from Google Sheets
+        contract_id: Database contract ID
+        organization_name: Organization name
+
+    Returns:
+        Chunk dictionary with metadata text
+    """
+    # Собираем все доступные поля в читаемый текст
+    metadata_parts = [
+        f"Организация: {organization_name}",
+    ]
+
+    # Формируем номер договора с учетом автогенерации
+    if contract_data.get('_is_auto_generated_number'):
+        metadata_parts.append("Номер договора: не указан в источнике")
+    else:
+        metadata_parts.append(f"Номер договора: {contract_data.get('contract_number', 'не указан')}")
+
+    # Добавляем опциональные поля если они заполнены
+    if contract_data.get('document_type'):
+        metadata_parts.append(f"Тип документа: {contract_data['document_type']}")
+
+    if contract_data.get('contract_date'):
+        metadata_parts.append(f"Дата договора: {contract_data['contract_date']}")
+
+    if contract_data.get('amount'):
+        metadata_parts.append(f"Сумма: {contract_data['amount']} руб.")
+
+    if contract_data.get('status'):
+        metadata_parts.append(f"Статус: {contract_data['status']}")
+
+    if contract_data.get('service_type'):
+        metadata_parts.append(f"Тип услуги: {contract_data['service_type']}")
+
+    if contract_data.get('validity_period'):
+        metadata_parts.append(f"Срок действия: {contract_data['validity_period']}")
+
+    if contract_data.get('signing_date'):
+        metadata_parts.append(f"Дата подписания: {contract_data['signing_date']}")
+
+    if contract_data.get('carrier'):
+        metadata_parts.append(f"Носитель: {contract_data['carrier']}")
+
+    if contract_data.get('prolongation'):
+        metadata_parts.append(f"Пролонгация: {contract_data['prolongation']}")
+
+    if contract_data.get('responsible_person'):
+        metadata_parts.append(f"Ответственный: {contract_data['responsible_person']}")
+
+    if contract_data.get('parent_contract_number'):
+        metadata_parts.append(
+            f"Доп. соглашение к договору: {contract_data['parent_contract_number']}"
+        )
+
+    if contract_data.get('comments'):
+        metadata_parts.append(f"Комментарии: {contract_data['comments']}")
+
+    if contract_data.get('project'):
+        metadata_parts.append(f"Проект: {contract_data['project']}")
+
+    # Формируем единый текст
+    metadata_text = "\n".join(metadata_parts)
+
+    # Создаем chunk с metadata
+    return {
+        "text": metadata_text,
+        "section_hint": "Метаданные договора",
+        "chunk_index": 0,
+        "contract_number": contract_data.get('contract_number'),
+        "is_metadata_only": True,  # Флаг что это metadata chunk
+    }
+
+
 async def run_full_indexing(trigger: str = "manual") -> dict:
     """
     Run full reindexing of all contracts.
@@ -58,6 +139,7 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
     texts_extracted = 0
     texts_failed = 0
     contracts_indexed = 0
+    contracts_deleted = 0
     organizations_created = 0
     organizations_indexed = 0
     errors = []
@@ -78,6 +160,54 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
                 status="running",
                 total_rows=total_contracts
             )
+
+        # Step 1.5: Delete contracts that no longer exist in Google Sheets
+        logger.info("Checking for deleted contracts...")
+        current_row_ids = {
+            contract_data["spreadsheet_row_id"]
+            for contract_data in contracts_data
+            if contract_data.get("spreadsheet_row_id")
+        }
+        logger.debug(f"Current sheet has {len(current_row_ids)} contracts with row IDs")
+
+        # Get all contracts from DB with their row IDs
+        async for session in get_session():
+            db_contracts = await ContractRepository.get_all_contracts_with_row_ids(session)
+
+        # Find contracts in DB that no longer exist in sheet
+        deleted_row_ids = []
+        deleted_contracts_info = []
+
+        for contract_id, row_id, contract_number in db_contracts:
+            if row_id and row_id not in current_row_ids:
+                deleted_row_ids.append(row_id)
+                deleted_contracts_info.append((contract_id, row_id, contract_number))
+
+        if deleted_row_ids:
+            logger.info(
+                f"Found {len(deleted_row_ids)} contracts to delete (rows no longer in sheet)"
+            )
+            logger.debug(f"Deleting rows: {deleted_row_ids}")
+
+            # Import delete function
+            from src.indexing.incremental import delete_contracts_by_rows
+
+            # Delete outdated contracts
+            delete_result = await delete_contracts_by_rows(deleted_row_ids)
+
+            if delete_result.get("status") == "completed":
+                contracts_deleted = delete_result.get("deleted_count", 0)
+                logger.info(
+                    f"✅ Deleted {contracts_deleted} outdated contracts: "
+                    f"{[info[2] for info in deleted_contracts_info[:5]]}"
+                    f"{'...' if len(deleted_contracts_info) > 5 else ''}"
+                )
+            else:
+                logger.error(
+                    f"Failed to delete some contracts: {delete_result.get('error', 'Unknown error')}"
+                )
+        else:
+            logger.info("No deleted contracts detected")
 
         # Step 2: Process each contract
         for contract_data in contracts_data:
@@ -141,6 +271,7 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
             "texts_extracted": texts_extracted,
             "texts_failed": texts_failed,
             "contracts_indexed": contracts_indexed,
+            "contracts_deleted": contracts_deleted,
             "total_chunks": total_chunks,
             "organizations_created": organizations_created,
             "organizations_indexed": organizations_indexed,
@@ -154,6 +285,7 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
             f"   📄 Contracts: {processed_contracts}/{total_contracts}\n"
             f"   📝 Texts extracted: {texts_extracted} (failed: {texts_failed})\n"
             f"   🔍 Indexed: {contracts_indexed} contracts with {total_chunks} chunks\n"
+            f"   🗑️  Deleted: {contracts_deleted} outdated contracts\n"
             f"   ⚠️  Errors: {len(errors)}"
         )
 
@@ -346,9 +478,25 @@ async def index_single_contract(contract_data: dict) -> dict:
                     )
 
         # Step 4: Chunk and index document
-        if full_text and not contract.chunks_indexed:
-            chunker = LegalDocumentChunker()
-            chunks = chunker.chunk_document(full_text, contract_number)
+        if not contract.chunks_indexed:
+            chunks = []
+
+            if full_text:
+                # Обычный chunking из full_text
+                chunker = LegalDocumentChunker()
+                chunks = chunker.chunk_document(full_text, contract_number)
+                logger.debug(f"Created {len(chunks)} text chunks for {contract_number}")
+            else:
+                # Создаем metadata chunk из полей Google Sheets
+                logger.info(
+                    f"No full_text for {contract_number}, creating metadata chunk"
+                )
+                metadata_chunk = create_metadata_chunk(
+                    contract_data,
+                    contract.id,
+                    org_name
+                )
+                chunks = [metadata_chunk]
 
             if chunks:
                 # Add metadata to chunks (including critical fields from Google Sheets)
@@ -388,8 +536,11 @@ async def index_single_contract(contract_data: dict) -> dict:
                     await ContractRepository.mark_contract_indexed(session, contract.id)
                     result["chunks_indexed"] = True
                     result["chunks_count"] = indexed_count
+
+                    # Определяем тип chunk для логирования
+                    chunk_type = "metadata-only" if not full_text else "full-text"
                     logger.debug(
-                        f"✅ Indexed {indexed_count} chunks for {contract_number}"
+                        f"✅ Indexed {indexed_count} chunks ({chunk_type}) for {contract_number}"
                     )
 
         return result

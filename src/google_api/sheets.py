@@ -170,10 +170,21 @@ def parse_contract_row(row: List[Any], headers: List[str]) -> Optional[Dict[str,
             "deadline_extension": get_cell(18, "").strip() or None,
         }
 
-        # Validate required fields
-        if not contract_data["contract_number"] or not contract_data["organization_name"]:
-            logger.warning(f"Skipping row with missing required fields: {row}")
+        # Validate required fields (только organization_name обязателен)
+        if not contract_data["organization_name"]:
+            logger.warning(f"Skipping row with missing required field: organization_name")
             return None
+
+        # Если contract_number пустой, генерируем автоматически
+        if not contract_data["contract_number"]:
+            # Используем spreadsheet_row_id для генерации уникального номера
+            row_id = contract_data.get("spreadsheet_row_id", "UNKNOWN")
+            contract_data["contract_number"] = f"AUTO_ROW_{row_id}"
+            contract_data["_is_auto_generated_number"] = True  # Флаг для metadata chunk
+            logger.debug(
+                f"Generated contract_number: {contract_data['contract_number']} "
+                f"for organization: {contract_data['organization_name']}"
+            )
 
         return contract_data
 

@@ -152,6 +152,11 @@ class Settings(BaseSettings):
         description="Debounce period for document edits (seconds)"
     )
 
+    WEBHOOK_SECRET_TOKEN: str = Field(
+        default="",
+        description="Secret token for webhook authentication (Bearer token). Leave empty to disable auth."
+    )
+
     # =========================================================================
     # Incremental Indexing Configuration
     # =========================================================================
