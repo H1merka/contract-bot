@@ -247,6 +247,8 @@ class ContractRepository:
         if contract_data is not None:
             data = contract_data.copy()  # Don't modify original
             contract_number = data.pop("contract_number", f"AUTO_{organization_id}")
+            # Also remove organization_id if present (avoid duplicate)
+            data.pop("organization_id", None)
             contract = Contract(
                 organization_id=organization_id,
                 contract_number=contract_number,
@@ -256,6 +258,8 @@ class ContractRepository:
         elif isinstance(contract_data_or_number, dict):
             data = contract_data_or_number.copy()  # Don't modify original
             contract_number = data.pop("contract_number", f"AUTO_{organization_id}")
+            # Also remove organization_id if present (avoid duplicate)
+            data.pop("organization_id", None)
             contract = Contract(
                 organization_id=organization_id,
                 contract_number=contract_number,
@@ -264,10 +268,15 @@ class ContractRepository:
         else:
             # New style: contract_number as string
             contract_number = contract_data_or_number or f"AUTO_{organization_id}"
+
+            # ✅ FIX: Remove contract_number and organization_id from kwargs to avoid "multiple values" error
+            # If these are passed both as positional AND in kwargs, we get duplicate parameter
+            clean_kwargs = {k: v for k, v in kwargs.items() if k not in ['contract_number', 'organization_id']}
+
             contract = Contract(
                 organization_id=organization_id,
                 contract_number=contract_number,
-                **kwargs
+                **clean_kwargs
             )
 
         session.add(contract)

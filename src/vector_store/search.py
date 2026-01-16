@@ -165,6 +165,48 @@ async def search_contract_chunks(
         return []
 
 
+async def is_organization_indexed(organization_id: int) -> bool:
+    """
+    Check if an organization is already indexed in Qdrant.
+
+    Args:
+        organization_id: Organization ID to check
+
+    Returns:
+        True if organization is indexed, False otherwise
+    """
+    client = get_qdrant_client()
+
+    try:
+        # Scroll to find any points with this organization_id
+        results = client.scroll(
+            collection_name=ORGANIZATIONS_COLLECTION,
+            scroll_filter=Filter(
+                must=[
+                    FieldCondition(
+                        key="organization_id",
+                        match=MatchValue(value=organization_id)
+                    )
+                ]
+            ),
+            limit=1  # We only need to know if at least one exists
+        )
+
+        # Check if any points were found
+        found = len(results[0]) > 0 if results and results[0] else False
+
+        if found:
+            logger.debug(f"Organization {organization_id} is already indexed in Qdrant")
+        else:
+            logger.debug(f"Organization {organization_id} is NOT indexed in Qdrant")
+
+        return found
+
+    except Exception as e:
+        logger.error(f"Failed to check if organization {organization_id} is indexed: {e}")
+        return False
+
+
 async def index_organization(
     organization_id: int,
     canonical_name: str,

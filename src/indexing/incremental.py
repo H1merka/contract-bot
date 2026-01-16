@@ -376,6 +376,8 @@ async def delete_contracts_by_rows(row_numbers: List[int]) -> Dict[str, Any]:
     from src.vector_store.search import mark_chunks_deleted
 
     marked_deleted_count = 0
+    not_found_count = 0
+    already_deleted_count = 0
     errors = 0
 
     try:
@@ -391,7 +393,8 @@ async def delete_contracts_by_rows(row_numbers: List[int]) -> Dict[str, Any]:
                     if contract:
                         # Check if already deleted
                         if contract.is_deleted:
-                            logger.debug(f"Contract from row {row_num} already marked as deleted")
+                            already_deleted_count += 1
+                            logger.debug(f"Contract from row {row_num} already marked as deleted: {contract.contract_number}")
                             continue
 
                         # Soft-delete in database
@@ -406,16 +409,28 @@ async def delete_contracts_by_rows(row_numbers: List[int]) -> Dict[str, Any]:
                             f"(ID: {contract.id}). Will be physically deleted on next full reindex."
                         )
                     else:
-                        logger.debug(f"No contract found for row {row_num}")
+                        # ✅ IMPROVED: Track and log non-existent rows more clearly
+                        not_found_count += 1
+                        logger.warning(
+                            f"⚠️  Row {row_num} not found in database (may have been already deleted or never indexed)"
+                        )
 
                 except Exception as e:
                     logger.error(f"Failed to soft-delete row {row_num}: {e}")
                     errors += 1
 
+        # ✅ IMPROVED: Include detailed statistics in return
+        logger.info(
+            f"Soft-deletion completed: {marked_deleted_count} deleted, "
+            f"{not_found_count} not found, {already_deleted_count} already deleted, {errors} errors"
+        )
+
         return {
             "status": "completed",
             "deleted_count": marked_deleted_count,  # For backwards compatibility
             "marked_deleted_count": marked_deleted_count,
+            "not_found_count": not_found_count,
+            "already_deleted_count": already_deleted_count,
             "errors": errors,
             "row_numbers": row_numbers
         }

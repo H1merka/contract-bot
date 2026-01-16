@@ -54,8 +54,58 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
         edited_range = metadata.get("edited_range")
 
         if settings.ENABLE_INCREMENTAL_INDEXING and edited_range:
+            # ✅ IMPROVED: Validate edited_range before processing
+            from src.indexing.incremental import get_row_numbers
+
+            try:
+                row_numbers = get_row_numbers(edited_range)
+                row_count = len(row_numbers)
+
+                # Warn if range seems suspicious (more than 2x the incremental limit)
+                if row_count > settings.INCREMENTAL_MAX_ROWS * 2:
+                    logger.warning(
+                        f"⚠️  Suspicious edited_range received: {row_count} rows > {settings.INCREMENTAL_MAX_ROWS * 2} "
+                        f"(2x incremental limit). This may indicate a Google Apps Script issue. "
+                        f"Range: {edited_range}"
+                    )
+                    # Fallback to full reindex for safety
+                    logger.info("Falling back to full reindex due to suspicious range")
+                    result = await run_full_indexing(trigger="webhook_suspicious_range")
+
+                    if result["status"] == "completed":
+                        logger.info(
+                            f"✅ Full reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
+                        )
+                    elif result["status"] == "skipped":
+                        logger.warning(f"⚠️  Full reindex skipped: {result.get('message', 'Already running')}")
+                    else:
+                        logger.error(f"Full reindex failed: {result.get('error', 'Unknown error')}")
+                    return
+
+                # Log info if range is larger than expected but still reasonable
+                if row_count > 10:
+                    logger.info(
+                        f"📊 Large edit detected: {row_count} rows in range {edited_range} "
+                        f"(this will likely trigger fallback to full reindex)"
+                    )
+
+            except Exception as e:
+                logger.error(f"Failed to validate edited_range '{edited_range}': {e}")
+                logger.info("Falling back to full reindex due to validation error")
+                result = await run_full_indexing(trigger="webhook_validation_error")
+
+                if result["status"] == "completed":
+                    logger.info(
+                        f"✅ Full reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
+                    )
+                elif result["status"] == "skipped":
+                    logger.warning(f"⚠️  Full reindex skipped: {result.get('message', 'Already running')}")
+                else:
+                    logger.error(f"Full reindex failed: {result.get('error', 'Unknown error')}")
+                return
+
             # Use incremental indexing
-            logger.info(f"Using incremental indexing for range: {edited_range}")
+            logger.info(f"Using incremental indexing for range: {edited_range} ({row_count} rows)")
             result = await index_contracts_by_rows(
                 edited_range=edited_range,
                 trigger="webhook_incremental"
@@ -83,8 +133,10 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
                     logger.info(
                         f"Auto-reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
                     )
+                elif result["status"] == "skipped":
+                    logger.warning(f"⚠️  Full reindex skipped: {result.get('message', 'Already running')}")
                 else:
-                    logger.error(f"Auto-reindex failed: {result.get('error')}")
+                    logger.error(f"Auto-reindex failed: {result.get('error', 'Unknown error')}")
             else:
                 logger.warning("No edited_range and no deleted_rows in metadata")
 
@@ -114,8 +166,10 @@ async def handle_document_update(resource_id: str, metadata: Dict[str, Any]) -> 
             logger.info(
                 f"Auto-reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
             )
+        elif result["status"] == "skipped":
+            logger.warning(f"⚠️  Full reindex skipped: {result.get('message', 'Already running')}")
         else:
-            logger.error(f"Auto-reindex failed: {result.get('error')}")
+            logger.error(f"Auto-reindex failed: {result.get('error', 'Unknown error')}")
 
     except Exception as e:
         logger.error(f"Failed to handle document update: {e}", exc_info=True)

@@ -166,7 +166,7 @@ class Settings(BaseSettings):
     )
 
     INCREMENTAL_MAX_ROWS: int = Field(
-        default=50,
+        default=100,
         ge=1,
         le=500,
         description="Maximum rows for incremental indexing (fallback to full if exceeded)"
