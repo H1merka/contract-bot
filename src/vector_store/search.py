@@ -86,6 +86,8 @@ async def search_contract_chunks(
     """
     Search contract chunks filtered by organization.
 
+    Automatically filters out soft-deleted contracts (is_deleted=True).
+
     Args:
         query_vector: Query embedding from Gemini
         organization_id: Organization ID to filter by
@@ -98,12 +100,16 @@ async def search_contract_chunks(
     client = get_qdrant_client()
 
     try:
-        # Create filter for organization
+        # Create filter for organization AND exclude deleted contracts
         organization_filter = Filter(
             must=[
                 FieldCondition(
                     key="organization_id",
                     match=MatchValue(value=organization_id)
+                ),
+                FieldCondition(
+                    key="is_deleted",
+                    match=MatchValue(value=False)
                 )
             ]
         )
@@ -242,6 +248,8 @@ async def index_contract_chunks(
                     "parent_contract_number": chunk.get("parent_contract_number"),
                     "section_hint": chunk.get("section_hint"),
                     "chunk_index": chunk.get("chunk_index", 0),
+                    # ✅ Soft delete flag (default False for new chunks)
+                    "is_deleted": chunk.get("is_deleted", False),
                     # ✅ Metadata from Google Sheets (for RAG context)
                     "amount": chunk.get("amount"),
                     "status": chunk.get("status"),
@@ -319,4 +327,79 @@ async def delete_organization_vectors(organization_id: int) -> bool:
 
     except Exception as e:
         logger.error(f"Failed to delete organization vectors: {e}")
+        return False
+
+
+async def delete_chunks_by_contract(contract_id: int) -> bool:
+    """
+    Delete all chunks for a specific contract from vector database.
+
+    This is used when updating a contract to remove old chunks before re-indexing.
+
+    Args:
+        contract_id: Contract ID
+
+    Returns:
+        True if successful
+    """
+    client = get_qdrant_client()
+
+    try:
+        client.delete(
+            collection_name=CONTRACT_CHUNKS_COLLECTION,
+            points_selector=Filter(
+                must=[
+                    FieldCondition(
+                        key="contract_id",
+                        match=MatchValue(value=contract_id)
+                    )
+                ]
+            )
+        )
+
+        logger.info(f"Deleted all chunks for contract ID {contract_id}")
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to delete chunks for contract {contract_id}: {e}")
+        return False
+
+
+async def mark_chunks_deleted(contract_id: int, is_deleted: bool = True) -> bool:
+    """
+    Mark all chunks of a contract as deleted (or restore them) in vector database.
+
+    Updates the 'is_deleted' flag in payload without deleting the vectors.
+    This allows filtering soft-deleted contracts from search results.
+
+    Args:
+        contract_id: Contract ID
+        is_deleted: True to mark as deleted, False to restore
+
+    Returns:
+        True if successful
+    """
+    client = get_qdrant_client()
+
+    try:
+        # Qdrant's set_payload updates payload for all matching points
+        client.set_payload(
+            collection_name=CONTRACT_CHUNKS_COLLECTION,
+            payload={"is_deleted": is_deleted},
+            points=Filter(
+                must=[
+                    FieldCondition(
+                        key="contract_id",
+                        match=MatchValue(value=contract_id)
+                    )
+                ]
+            )
+        )
+
+        action = "deleted" if is_deleted else "restored"
+        logger.info(f"Marked chunks as {action} for contract ID {contract_id}")
+        return True
+
+    except Exception as e:
+        logger.error(f"Failed to mark chunks as deleted for contract {contract_id}: {e}")
         return False

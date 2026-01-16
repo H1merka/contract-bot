@@ -29,7 +29,11 @@ from src.google_api.docs import extract_document_text, extract_urls_from_text
 from src.indexing.chunker import LegalDocumentChunker
 from src.indexing.alias_generator import AliasGenerator
 from src.rag.embeddings import get_embeddings
-from src.vector_store.search import index_organization, index_contract_chunks
+from src.vector_store.search import (
+    index_organization,
+    index_contract_chunks,
+    delete_chunks_by_contract
+)
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +213,38 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
         else:
             logger.info("No deleted contracts detected")
 
+        # Step 1.6: Physically delete soft-deleted contracts (cleanup)
+        logger.info("Cleaning up soft-deleted contracts...")
+        soft_deleted_count = 0
+
+        async for session in get_session():
+            # Get all contracts marked as deleted
+            soft_deleted_contracts = await ContractRepository.get_deleted_contracts(session)
+
+            if soft_deleted_contracts:
+                logger.info(f"Found {len(soft_deleted_contracts)} soft-deleted contracts to physically remove")
+
+                for contract in soft_deleted_contracts:
+                    try:
+                        # Delete from vector store first
+                        from src.vector_store.search import delete_chunks_by_contract
+                        await delete_chunks_by_contract(contract.id)
+
+                        # Then delete from database
+                        await ContractRepository.delete_contract(session, contract.id)
+
+                        soft_deleted_count += 1
+                        logger.info(
+                            f"🗑️  Physically deleted soft-deleted contract: {contract.contract_number} "
+                            f"(ID: {contract.id}, deleted at: {contract.deleted_at})"
+                        )
+                    except Exception as e:
+                        logger.error(f"Failed to physically delete contract {contract.id}: {e}")
+
+                logger.info(f"✅ Physically deleted {soft_deleted_count} soft-deleted contracts")
+            else:
+                logger.info("No soft-deleted contracts to clean up")
+
         # Step 2: Process each contract
         for contract_data in contracts_data:
             try:
@@ -251,6 +287,69 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
                 logger.error(error_msg)
                 errors.append(error_msg)
 
+        # Step 2.5: Index organizations without contracts in Qdrant
+        logger.info("Indexing organizations without contracts in Qdrant...")
+        orgs_without_contracts_indexed = 0
+
+        async for session in get_session():
+            # Get all organizations
+            all_orgs = await OrganizationRepository.get_all_organizations(session, load_aliases=True)
+
+            for org in all_orgs:
+                # Check if org has contracts
+                org_contracts = await ContractRepository.get_contracts_by_organization(session, org.id)
+
+                if not org_contracts:
+                    # Organization without contracts - index it in Qdrant
+                    try:
+                        # Check if already indexed (to avoid duplicates)
+                        from src.vector_store.search import search_organization
+                        alias_gen = AliasGenerator()
+                        aliases_temp = alias_gen.generate_aliases(org.canonical_name)
+
+                        # Generate embedding for search
+                        embeddings = get_embeddings()
+                        org_text_temp = f"{org.canonical_name} {' '.join([a[0] for a in aliases_temp])}"
+                        org_embedding_temp = await embeddings.aembed_query(org_text_temp)
+
+                        existing = await search_organization(org_embedding_temp, limit=1, score_threshold=0.95)
+
+                        # Only index if not found or score is low (not exact match)
+                        if not existing or (existing and existing[0].get('score', 0) < 0.99):
+                            alias_gen = AliasGenerator()
+                            aliases = alias_gen.generate_aliases(org.canonical_name)
+
+                            # Add missing aliases to DB if needed
+                            if not org.aliases:
+                                await OrganizationRepository.add_aliases(session, org.id, aliases)
+
+                            # ✅ Delete old organization vectors to prevent duplicates
+                            from src.vector_store.search import delete_organization_vectors
+                            await delete_organization_vectors(org.id)
+
+                            # Index in Qdrant
+                            embeddings = get_embeddings()
+                            org_text = f"{org.canonical_name} {' '.join([a[0] for a in aliases])}"
+                            org_embedding = await embeddings.aembed_query(org_text)
+
+                            indexed = await index_organization(
+                                organization_id=org.id,
+                                canonical_name=org.canonical_name,
+                                aliases=[a[0] for a in aliases],
+                                embedding=org_embedding
+                            )
+
+                            if indexed:
+                                orgs_without_contracts_indexed += 1
+                                logger.debug(
+                                    f"✅ Indexed organization without contracts: {org.canonical_name} (ID: {org.id})"
+                                )
+                    except Exception as e:
+                        logger.error(f"Failed to index organization {org.canonical_name}: {e}")
+
+        if orgs_without_contracts_indexed > 0:
+            logger.info(f"✅ Indexed {orgs_without_contracts_indexed} organizations without contracts in Qdrant")
+
         # Step 3: Finalize
         duration = (datetime.now() - start_time).total_seconds()
 
@@ -282,10 +381,11 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
         logger.info(
             f"✅ Indexing completed in {duration:.1f}s:\n"
             f"   🏢 Organizations: {organizations_created} created, {organizations_indexed} indexed in Qdrant\n"
+            f"   🏢 Organizations without contracts: {orgs_without_contracts_indexed} indexed in Qdrant\n"
             f"   📄 Contracts: {processed_contracts}/{total_contracts}\n"
             f"   📝 Texts extracted: {texts_extracted} (failed: {texts_failed})\n"
             f"   🔍 Indexed: {contracts_indexed} contracts with {total_chunks} chunks\n"
-            f"   🗑️  Deleted: {contracts_deleted} outdated contracts\n"
+            f"   🗑️  Deleted: {contracts_deleted} soft-deleted, {soft_deleted_count} physically removed\n"
             f"   ⚠️  Errors: {len(errors)}"
         )
 
@@ -355,6 +455,10 @@ async def index_single_contract(contract_data: dict) -> dict:
             aliases = alias_gen.generate_aliases(org_name)
             await OrganizationRepository.add_aliases(session, org.id, aliases)
 
+            # ✅ Delete old organization vectors to prevent duplicates
+            from src.vector_store.search import delete_organization_vectors
+            await delete_organization_vectors(org.id)
+
             # Index organization in vector store
             embeddings = get_embeddings()
             org_text = f"{org_name} {' '.join([a[0] for a in aliases])}"
@@ -372,10 +476,24 @@ async def index_single_contract(contract_data: dict) -> dict:
                 logger.debug(f"✅ Indexed organization {org_name} (ID: {org.id}) in Qdrant")
 
         # Step 2: Create or update contract in database
-        existing_contract = await ContractRepository.get_contract_by_number(
-            session,
-            contract_number
-        )
+        # ✅ FIX: Search by row_id first (most accurate), then by number+org
+        # This prevents collisions when different organizations have same contract numbers
+        existing_contract = None
+
+        # Try 1: Search by spreadsheet_row_id (most reliable unique identifier)
+        if contract_data.get("spreadsheet_row_id"):
+            existing_contract = await ContractRepository.get_contract_by_row(
+                session,
+                contract_data["spreadsheet_row_id"]
+            )
+
+        # Try 2: Search by contract_number + organization_id (prevents cross-org collisions)
+        if not existing_contract:
+            existing_contract = await ContractRepository.get_contract_by_number_and_org(
+                session,
+                contract_number,
+                org.id
+            )
 
         if not existing_contract:
             contract = await ContractRepository.create_contract(
@@ -401,7 +519,36 @@ async def index_single_contract(contract_data: dict) -> dict:
                 spreadsheet_row_id=contract_data.get("spreadsheet_row_id")
             )
         else:
-            contract = existing_contract
+            # ✅ UPDATE: Update all contract fields and delete old chunks
+            logger.debug(f"Updating existing contract {contract_number} (ID: {existing_contract.id})")
+
+            # Delete old chunks from vector database before re-indexing
+            await delete_chunks_by_contract(existing_contract.id)
+
+            # Update contract with new data (this also resets indexing flags)
+            contract = await ContractRepository.update_contract(
+                session,
+                existing_contract.id,
+                organization_id=org.id,
+                contract_number=contract_number,
+                document_type=contract_data.get("document_type"),
+                contract_date=contract_data.get("contract_date"),
+                parent_contract_number=contract_data.get("parent_contract_number"),
+                service_type=contract_data.get("service_type"),
+                status=contract_data.get("status"),
+                carrier=contract_data.get("carrier"),
+                amount=contract_data.get("amount"),
+                google_doc_url=contract_data.get("google_doc_url"),
+                validity_period=contract_data.get("validity_period"),
+                prolongation=contract_data.get("prolongation"),
+                folder_source=contract_data.get("folder_source"),
+                scan_url=contract_data.get("scan_url"),
+                signing_date=contract_data.get("signing_date"),
+                comments=contract_data.get("comments"),
+                project=contract_data.get("project"),
+                deadline_extension=contract_data.get("deadline_extension"),
+                spreadsheet_row_id=contract_data.get("spreadsheet_row_id")
+            )
 
         # Step 3: Extract full text from Google Doc (if URL provided)
         doc_url = contract_data.get("google_doc_url")

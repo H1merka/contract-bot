@@ -1,769 +1,493 @@
 # Руководство по тестированию
 
-## Обзор
+## Содержание
 
-Проект включает comprehensive test suite с unit и integration тестами для всех основных компонентов.
+- [Типы тестов](#типы-тестов)
+- [Запуск автотестов](#запуск-автотестов)
+- [Ручное тестирование](#ручное-тестирование)
+- [Тестирование компонентов](#тестирование-компонентов)
+- [Continuous Integration](#continuous-integration)
 
-## Установка зависимостей
+## Типы тестов
 
-```bash
-# Установить все зависимости включая тестовые
-pip install -r requirements.txt
+### Автоматические тесты (`tests/autotests/`)
 
-# Тестовые зависимости:
-# - pytest>=7.0.0
-# - pytest-asyncio>=0.21.0
-# - pytest-aiohttp>=1.0.0
-# - pytest-cov>=4.0.0
-# - faker>=20.0.0
-```
+Полностью автоматизированные unit и integration тесты:
+- `test_database.py` - БД и репозиторий
+- `test_chunker.py` - чанкинг документов
+- `test_rate_limiter.py` - rate limiting
+- `test_transliteration.py` - транслитерация
+- `test_soft_delete.py` - soft delete
 
-## Структура тестов
+### Ручные тесты (`tests/scripts/`)
 
-```
-tests/
-├── conftest.py              # Общие fixtures для всех тестов
-├── test_database.py         # Тесты database layer (Repository, CRUD)
-├── test_webhook_server.py   # Тесты webhook HTTP server
-├── test_debouncer.py        # Тесты event debouncer
-├── test_alias_generator.py  # Тесты генерации алиасов организаций
-├── test_chunker.py          # Тесты разбиения документов на чанки
-└── test_rate_limiter.py     # Тесты rate limiting и exponential backoff
-```
+Скрипты для ручного запуска и диагностики:
+- `test_indexing.py` - тестирование индексации
+- `test_search.py` - проверка поиска
+- `test_rag.py` - проверка RAG
+- `test_webhooks.py` - тестирование webhooks
+- `diagnose_system.py` - диагностика системы
 
-## Запуск тестов
+## Запуск автотестов
 
-### Все тесты
+### Установка зависимостей
 
 ```bash
-# Запустить все тесты
-pytest
+pip install pytest pytest-asyncio pytest-cov
+```
+
+### Запуск всех тестов
+
+```bash
+# Запуск всех тестов
+pytest tests/autotests/
+
+# С выводом покрытия
+pytest tests/autotests/ --cov=src --cov-report=html
+
+# Подробный вывод
+pytest tests/autotests/ -v
+
+# Остановка на первой ошибке
+pytest tests/autotests/ -x
+```
+
+### Запуск конкретных тестов
+
+```bash
+# Один файл
+pytest tests/autotests/test_database.py
+
+# Один тест
+pytest tests/autotests/test_database.py::test_create_organization
+
+# Тесты по маркерам
+pytest tests/autotests/ -m "not slow"
+```
+
+### Параметры pytest
+
+```bash
+# Показать print-ы
+pytest tests/autotests/ -s
+
+# Показать локальные переменные при ошибке
+pytest tests/autotests/ -l
+
+# Параллельный запуск (требует pytest-xdist)
+pip install pytest-xdist
+pytest tests/autotests/ -n auto
+```
+
+## Ручное тестирование
+
+### 1. Тестирование индексации
+
+```bash
+cd /opt/contract-rag-bot
+source venv/bin/activate
+
+# Полная индексация
+python tests/scripts/test_indexing.py --full
+
+# Инкрементальная индексация (по строкам)
+python tests/scripts/test_indexing.py --rows A5:K10
 
 # С подробным выводом
-pytest -v
-
-# С выводом print statements
-pytest -v -s
-
-# Остановиться на первой ошибке
-pytest -x
-
-# Запустить конкретное количество тестов параллельно
-pytest -n 4  # требует pytest-xdist
+python tests/scripts/test_indexing.py --full --verbose
 ```
 
-### Конкретные test suites
+### 2. Тестирование поиска
 
 ```bash
-# Database тесты
-pytest tests/test_database.py -v
+# Поиск организации
+python tests/scripts/test_search.py --org "Страйкпланет"
 
-# Webhook тесты
-pytest tests/test_webhook_server.py -v
+# Поиск по контрактам
+python tests/scripts/test_search.py --contract "условия оплаты" --org-id 1
 
-# Debouncer тесты
-pytest tests/test_debouncer.py -v
-
-# Rate limiter тесты
-pytest tests/test_rate_limiter.py -v
-
-# Alias generator тесты
-pytest tests/test_alias_generator.py -v
-
-# Chunker тесты
-pytest tests/test_chunker.py -v
+# Показать топ-10 результатов
+python tests/scripts/test_search.py --org "Страйкпланет" --top 10
 ```
 
-### Конкретные тесты
+### 3. Тестирование RAG
 
 ```bash
-# Запустить один тест по имени
-pytest tests/test_database.py::test_create_organization -v
+# Тест ответа на вопрос
+python tests/scripts/test_rag.py \
+  --org-id 1 \
+  --question "Какие условия оплаты?"
 
-# Запустить тесты по pattern
-pytest -k "alias" -v  # Все тесты содержащие "alias"
-pytest -k "webhook or debouncer" -v  # Webhook ИЛИ debouncer тесты
+# С классификацией интента
+python tests/scripts/test_rag.py \
+  --org-id 1 \
+  --question "Какие условия оплаты?" \
+  --enable-intent
 ```
 
-### Маркеры
+### 4. Тестирование webhooks
 
 ```bash
-# Только async тесты
-pytest -m asyncio -v
+# Отправить тестовый webhook
+python tests/scripts/test_webhooks.py --event spreadsheet_update
 
-# Исключить медленные тесты (если помечены @pytest.mark.slow)
-pytest -m "not slow" -v
+# С аутентификацией
+python tests/scripts/test_webhooks.py \
+  --event spreadsheet_update \
+  --token "your_secret_token"
+
+# Проверить статус
+python tests/scripts/test_webhooks.py --status
 ```
 
-## Code Coverage
-
-### Генерация отчета о покрытии
+### 5. Диагностика системы
 
 ```bash
-# Базовый coverage report
-pytest --cov=src
+# Полная диагностика
+python tests/scripts/diagnose_system.py
 
-# Coverage с HTML отчетом
-pytest --cov=src --cov-report=html
-
-# Открыть HTML отчет
-open htmlcov/index.html  # macOS
-xdg-open htmlcov/index.html  # Linux
-
-# Coverage для конкретного модуля
-pytest --cov=src/webhooks tests/test_webhook_server.py tests/test_debouncer.py
-
-# Coverage с упущенными строками
-pytest --cov=src --cov-report=term-missing
+# Только определенные проверки
+python tests/scripts/diagnose_system.py --check database
+python tests/scripts/diagnose_system.py --check vector_store
+python tests/scripts/diagnose_system.py --check api
 ```
 
-### Минимальный coverage threshold
+## Тестирование компонентов
+
+### База данных
 
 ```bash
-# Провалить тесты если coverage < 80%
-pytest --cov=src --cov-fail-under=80
+# Запустить тесты БД
+pytest tests/autotests/test_database.py -v
+
+# Проверить целостность БД
+sqlite3 data/contracts.db "PRAGMA integrity_check;"
+
+# Показать статистику
+sqlite3 data/contracts.db <<EOF
+SELECT 'Organizations:', COUNT(*) FROM organizations;
+SELECT 'Contracts:', COUNT(*) FROM contracts;
+SELECT 'Aliases:', COUNT(*) FROM organization_aliases;
+EOF
 ```
 
-### Конфигурация coverage (.coveragerc)
+### Vector Store (Qdrant)
 
-Создайте файл `.coveragerc`:
-
-```ini
-[run]
-source = src
-omit =
-    */tests/*
-    */venv/*
-    */__pycache__/*
-    */site-packages/*
-
-[report]
-exclude_lines =
-    pragma: no cover
-    def __repr__
-    raise AssertionError
-    raise NotImplementedError
-    if __name__ == .__main__.:
-    if TYPE_CHECKING:
-    @abstractmethod
-```
-
-## Fixtures
-
-### Основные fixtures (conftest.py)
-
-#### test_db
-```python
-@pytest.fixture
-async def test_db():
-    """Создает временную test database."""
-    # Используется SQLite in-memory
-    # Автоматически очищается после каждого теста
-```
-
-**Использование:**
-```python
-@pytest.mark.asyncio
-async def test_something(test_db):
-    result = await OrganizationRepository.create_organization(
-        test_db, canonical_name="Test Org"
-    )
-    assert result.id is not None
-```
-
-#### sample_organization
-```python
-@pytest.fixture
-def sample_organization():
-    """Возвращает тестовые данные организации."""
-    return {
-        "canonical_name": "ООО Тестовая Компания",
-        "responsible_person": "Иванов И.И."
-    }
-```
-
-#### sample_contract
-```python
-@pytest.fixture
-def sample_contract():
-    """Возвращает тестовые данные контракта."""
-    return {
-        "contract_number": "TEST-2024-001",
-        "document_type": "SERVICE_CONTRACT",
-        "amount": 1500000.00
-    }
-```
-
-#### sample_doc_text
-```python
-@pytest.fixture
-def sample_doc_text():
-    """Возвращает пример текста юридического документа."""
-    # Реалистичный текст договора для тестирования chunker
-```
-
-#### sample_webhook_event
-```python
-@pytest.fixture
-def sample_webhook_event():
-    """Возвращает пример webhook события."""
-    return {
-        "event_type": "spreadsheet_update",
-        "resource_id": "test_spreadsheet_123",
-        "metadata": {...}
-    }
-```
-
-### Использование aiohttp fixtures
-
-Для webhook server тестов:
-
-```python
-@pytest.mark.asyncio
-async def test_webhook_endpoint(aiohttp_client):
-    """aiohttp_client предоставляется pytest-aiohttp."""
-    server = WebhookServer()
-    client = await aiohttp_client(server.app)
-
-    response = await client.post("/webhook", json=data)
-    assert response.status == 200
-```
-
-## Описание test suites
-
-### test_database.py
-
-Тестирует database layer (SQLAlchemy models и repositories).
-
-**10 тестов:**
-- ✅ `test_create_organization` - создание организации
-- ✅ `test_get_organization_by_id` - поиск по ID
-- ✅ `test_get_organization_by_name` - поиск по canonical name
-- ✅ `test_add_aliases` - добавление алиасов
-- ✅ `test_create_contract` - создание контракта
-- ✅ `test_get_contracts_by_organization` - получение всех контрактов организации
-- ✅ `test_update_contract_text` - обновление full_text контракта
-- ✅ `test_mark_contract_indexed` - маркировка контракта как индексированного
-- ✅ `test_get_unindexed_contracts` - получение неиндексированных контрактов
-
-**Запуск:**
 ```bash
-pytest tests/test_database.py -v
+# Проверить коллекции
+python -c "
+from src.vector_store.client import get_qdrant_client
+client = get_qdrant_client()
+collections = client.get_collections()
+print('Collections:', [c.name for c in collections.collections])
+"
+
+# Проверить количество векторов
+python -c "
+from src.vector_store.client import get_qdrant_client
+from src.vector_store.collections import *
+client = get_qdrant_client()
+print('Organizations:', client.count(ORGANIZATIONS_COLLECTION).count)
+print('Chunks:', client.count(CONTRACT_CHUNKS_COLLECTION).count)
+"
 ```
 
-**Пример теста:**
-```python
-@pytest.mark.asyncio
-async def test_create_organization(test_db, sample_organization):
-    """Test creating organization."""
-    org = await OrganizationRepository.create_organization(
-        test_db,
-        canonical_name=sample_organization["canonical_name"],
-        responsible_person=sample_organization["responsible_person"]
-    )
+### Chunker
 
-    assert org.id is not None
-    assert org.canonical_name == sample_organization["canonical_name"]
-```
-
-### test_webhook_server.py
-
-Тестирует HTTP webhook server (aiohttp).
-
-**8 тестов:**
-- ✅ `test_webhook_server_initialization` - инициализация сервера
-- ✅ `test_webhook_health_endpoint` - GET /webhook/health
-- ✅ `test_webhook_status_endpoint` - GET /webhook/status
-- ✅ `test_webhook_post_valid_event` - POST с валидным событием
-- ✅ `test_webhook_post_invalid_json` - POST с невалидным JSON
-- ✅ `test_webhook_post_missing_fields` - POST без обязательных полей
-- ✅ `test_webhook_post_unknown_event_type` - POST с неизвестным типом
-- ✅ `test_webhook_multiple_events_same_resource` - множественные события (debouncing)
-
-**Запуск:**
 ```bash
-pytest tests/test_webhook_server.py -v
+# Запустить тесты chunker
+pytest tests/autotests/test_chunker.py -v
+
+# Протестировать чанкинг документа
+python -c "
+from src.indexing.chunker import LegalDocumentChunker
+
+text = '''
+1. ПРЕДМЕТ ДОГОВОРА
+1.1. Исполнитель обязуется...
+2. УСЛОВИЯ ОПЛАТЫ
+2.1. Оплата производится...
+'''
+
+chunker = LegalDocumentChunker()
+chunks = chunker.chunk_document(text, 'TEST_123')
+
+for chunk in chunks:
+    print(f'Section: {chunk[\"section_hint\"]}')
+    print(f'Text: {chunk[\"text\"][:100]}...')
+    print('---')
+"
 ```
 
-**Пример теста:**
-```python
-@pytest.mark.asyncio
-async def test_webhook_post_valid_event(aiohttp_client, sample_webhook_event):
-    """Test POST webhook with valid event."""
-    server = WebhookServer()
-    client = await aiohttp_client(server.app)
+### Rate Limiter
 
-    response = await client.post("/webhook", json=sample_webhook_event)
-
-    assert response.status == 200
-    data = await response.json()
-    assert data["status"] == "success"
-```
-
-### test_debouncer.py
-
-Тестирует event debouncer для группировки событий.
-
-**8 тестов:**
-- ✅ `test_debouncer_initialization` - инициализация
-- ✅ `test_debouncer_single_event` - одно событие
-- ✅ `test_debouncer_multiple_events_same_resource` - множественные события (сброс таймера)
-- ✅ `test_debouncer_multiple_resources` - разные ресурсы одновременно
-- ✅ `test_debouncer_cancel_event` - отмена события
-- ✅ `test_debouncer_get_pending_events` - получение списка pending
-- ✅ `test_debouncer_event_count` - подсчет количества событий
-- ✅ `test_debouncer_callback_exception` - обработка исключений в callback
-
-**Запуск:**
 ```bash
-pytest tests/test_debouncer.py -v
+# Запустить тесты rate limiter
+pytest tests/autotests/test_rate_limiter.py -v
+
+# Проверить работу в реальном времени
+python tests/scripts/test_rate_limiter_live.py
 ```
 
-**Пример теста:**
-```python
-@pytest.mark.asyncio
-async def test_debouncer_multiple_events_same_resource():
-    """Test that multiple events for same resource reset timer."""
-    debouncer = EventDebouncer(debounce_seconds=1)
-    callback_count = 0
+### Gemini API
 
-    async def test_callback(resource_id, metadata):
-        nonlocal callback_count
-        callback_count += 1
-
-    # First event
-    await debouncer.schedule_event(...)
-    await asyncio.sleep(0.5)
-
-    # Second event (resets timer!)
-    await debouncer.schedule_event(...)
-    await asyncio.sleep(1.2)
-
-    # Callback called only once
-    assert callback_count == 1
-```
-
-### test_rate_limiter.py
-
-Тестирует rate limiting с exponential backoff.
-
-**6 тестов:**
-- ✅ `test_rate_limiter_initialization` - инициализация
-- ✅ `test_execute_with_retry_success` - успешное выполнение
-- ✅ `test_exponential_backoff` - экспоненциальная задержка
-- ✅ `test_rate_limit_detection` - обнаружение 429 ошибок
-- ✅ `test_max_retries_exceeded` - превышение max_retries
-- ✅ `test_non_rate_limit_error` - немедленный проброс других ошибок
-
-**Запуск:**
 ```bash
-pytest tests/test_rate_limiter.py -v
+# Проверить доступность API
+python -c "
+import asyncio
+from src.rag.embeddings import get_gemini_embeddings
+
+async def test():
+    embeddings = get_gemini_embeddings()
+    result = await embeddings.embed_query('тест')
+    print(f'Embedding dimension: {len(result)}')
+
+asyncio.run(test())
+"
+
+# Проверить LLM
+python -c "
+import asyncio
+from src.rag.llm import get_gemini_llm
+
+async def test():
+    llm = get_gemini_llm()
+    result = await llm.ainvoke('Привет!')
+    print(f'Response: {result}')
+
+asyncio.run(test())
+"
 ```
 
-**Пример теста:**
-```python
-@pytest.mark.asyncio
-async def test_exponential_backoff():
-    """Test exponential backoff calculation."""
-    limiter = GeminiRateLimiter(requests_per_minute=60, base_delay=1.0)
+### Google Sheets API
 
-    # Simulate rate limit errors
-    attempt = 0
-    async def failing_func():
-        nonlocal attempt
-        attempt += 1
-        if attempt < 3:
-            raise Exception("429 Too Many Requests")
-        return "success"
-
-    result = await limiter.execute_with_retry(failing_func)
-    assert result == "success"
-    assert attempt == 3
-```
-
-### test_alias_generator.py
-
-Тестирует генерацию алиасов для организаций.
-
-**10 тестов:**
-- ✅ `test_alias_generator_basic` - базовая генерация
-- ✅ `test_alias_generator_original_name` - оригинальное имя включено
-- ✅ `test_alias_generator_without_legal_form` - без "ООО", "ПАО" и т.д.
-- ✅ `test_alias_generator_transliteration` - транслитерация кириллицы
-- ✅ `test_alias_generator_abbreviation` - аббревиатуры ("ткк")
-- ✅ `test_alias_generator_normalized` - нормализация (lowercase, без спецсимволов)
-- ✅ `test_alias_generator_no_spaces` - вариант без пробелов
-- ✅ `test_alias_generator_individual_words` - отдельные значимые слова
-- ✅ `test_alias_generator_strip_legal_form` - удаление юр. форм
-- ✅ `test_alias_generator_min_length_filter` - фильтрация коротких алиасов
-- ✅ `test_alias_generator_cyrillic` - работа с кириллицей
-
-**Запуск:**
 ```bash
-pytest tests/test_alias_generator.py -v
+# Проверить доступ к таблице
+python -c "
+import asyncio
+from src.google_api.sheets import GoogleSheetsClient
+
+async def test():
+    client = GoogleSheetsClient()
+    data = await client.fetch_all_rows()
+    print(f'Rows fetched: {len(data)}')
+    if data:
+        print(f'First row: {data[0]}')
+
+asyncio.run(test())
+"
 ```
 
-**Пример теста:**
-```python
-def test_alias_generator_transliteration():
-    """Test transliteration."""
-    generator = AliasGenerator()
-    aliases = generator.generate_aliases("ООО Страйкпланет")
+## Continuous Integration
 
-    alias_texts = [a[0].lower() for a in aliases]
-
-    # Should have Latin transliteration
-    assert any("strikeplanet" in a or "strayplanet" in a for a in alias_texts)
-```
-
-### test_chunker.py
-
-Тестирует разбиение документов на чанки.
-
-**9 тестов:**
-- ✅ `test_chunker_initialization` - инициализация с defaults
-- ✅ `test_chunker_custom_parameters` - кастомные параметры
-- ✅ `test_chunk_document_basic` - базовое разбиение
-- ✅ `test_chunk_document_section_detection` - определение разделов
-- ✅ `test_chunk_document_min_size` - фильтрация слишком коротких
-- ✅ `test_chunk_document_empty` - пустой документ
-- ✅ `test_extract_section_hint` - извлечение section hints
-- ✅ `test_chunk_large_section` - разбиение больших секций
-- ✅ `test_chunk_indices` - последовательность индексов
-
-**Запуск:**
-```bash
-pytest tests/test_chunker.py -v
-```
-
-**Пример теста:**
-```python
-def test_chunk_document_section_detection(sample_doc_text):
-    """Test that sections are properly detected."""
-    chunker = LegalDocumentChunker()
-    chunks = chunker.chunk_document(sample_doc_text, "TEST-001")
-
-    section_hints = [c.get("section_hint") for c in chunks if c.get("section_hint")]
-    assert len(section_hints) > 0
-
-    # Should detect "1. ПРЕДМЕТ ДОГОВОРА", "2. УСЛОВИЯ ОПЛАТЫ", etc.
-    assert any("ПРЕДМЕТ" in str(hint) for hint in section_hints)
-```
-
-## Continuous Integration (CI)
-
-### GitHub Actions
-
-Создайте `.github/workflows/tests.yml`:
+### GitHub Actions пример
 
 ```yaml
+# .github/workflows/test.yml
 name: Tests
 
-on:
-  push:
-    branches: [ main, develop ]
-  pull_request:
-    branches: [ main, develop ]
+on: [push, pull_request]
 
 jobs:
   test:
     runs-on: ubuntu-latest
 
-    strategy:
-      matrix:
-        python-version: ['3.10', '3.11']
-
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v2
 
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v4
+    - name: Set up Python
+      uses: actions/setup-python@v2
       with:
-        python-version: ${{ matrix.python-version }}
+        python-version: '3.12'
 
     - name: Install dependencies
       run: |
-        python -m pip install --upgrade pip
         pip install -r requirements.txt
+        pip install pytest pytest-asyncio pytest-cov
 
-    - name: Run tests with coverage
-      run: |
-        pytest --cov=src --cov-report=xml --cov-report=term
-
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v3
-      with:
-        file: ./coverage.xml
-        fail_ci_if_error: true
+    - name: Run tests
+      run: pytest tests/autotests/ --cov=src
+      env:
+        # Mock credentials for tests
+        TELEGRAM_BOT_TOKEN: test_token
+        GOOGLE_API_KEY: test_key
+        GOOGLE_SPREADSHEET_ID: test_id
 ```
 
-### GitLab CI
+## Coverage отчеты
 
-Создайте `.gitlab-ci.yml`:
-
-```yaml
-image: python:3.11
-
-stages:
-  - test
-
-test:
-  stage: test
-  before_script:
-    - pip install -r requirements.txt
-  script:
-    - pytest --cov=src --cov-report=term --cov-report=html
-  coverage: '/TOTAL.*\s+(\d+%)$/'
-  artifacts:
-    reports:
-      coverage_report:
-        coverage_format: cobertura
-        path: coverage.xml
-    paths:
-      - htmlcov/
-```
-
-## Debugging тестов
-
-### Использование pdb
-
-```python
-def test_something():
-    import pdb; pdb.set_trace()  # Точка останова
-    result = function_to_test()
-    assert result == expected
-```
-
-Запуск:
-```bash
-pytest -s tests/test_file.py::test_something
-```
-
-### Использование pytest --pdb
+### Генерация HTML отчета
 
 ```bash
-# Автоматически открыть debugger при ошибке
-pytest --pdb
+# Запустить тесты с покрытием
+pytest tests/autotests/ --cov=src --cov-report=html
 
-# Открыть debugger при первой ошибке
-pytest -x --pdb
+# Открыть отчет
+xdg-open htmlcov/index.html  # Linux
+open htmlcov/index.html      # macOS
 ```
 
-### Логирование в тестах
+### Требования к покрытию
 
-```python
-import logging
+Рекомендуемые уровни покрытия:
+- **Критический код** (database, vector_store): 90%+
+- **Бизнес-логика** (indexing, rag): 80%+
+- **Утилиты** (utils): 70%+
+- **Handlers** (bot): 60%+ (сложно тестировать Telegram API)
 
-def test_with_logging(caplog):
-    """caplog - встроенный pytest fixture."""
-    with caplog.at_level(logging.INFO):
-        function_that_logs()
+## Тестирование производительности
 
-    assert "Expected log message" in caplog.text
+### Benchmark индексации
+
+```bash
+# Измерить время индексации
+time python -c "
+import asyncio
+from src.indexing.pipeline import run_full_indexing
+
+asyncio.run(run_full_indexing())
+"
+```
+
+### Профилирование
+
+```bash
+# Установить профилировщик
+pip install py-spy
+
+# Профилировать процесс
+py-spy top -- python -m src.main
+
+# Записать flame graph
+py-spy record -o profile.svg -- python tests/scripts/test_indexing.py --full
+```
+
+### Memory profiling
+
+```bash
+# Установить memory_profiler
+pip install memory_profiler
+
+# Профилировать функцию
+python -m memory_profiler tests/scripts/test_memory.py
+```
+
+## Troubleshooting тестов
+
+### Тесты падают из-за отсутствия credentials
+
+```bash
+# Создать .env.test файл
+cp .env.example .env.test
+
+# Использовать mock credentials
+export TELEGRAM_BOT_TOKEN=test_token
+export GOOGLE_API_KEY=test_key
+```
+
+### Qdrant connection errors
+
+```bash
+# Убедиться что Qdrant хранилище доступно
+ls -la data/qdrant_storage/
+
+# Удалить и пересоздать
+rm -rf data/qdrant_storage/
+python -c "
+from src.vector_store.client import get_qdrant_client
+get_qdrant_client()
+print('Qdrant initialized')
+"
+```
+
+### SQLite locked errors
+
+```bash
+# Закрыть все подключения
+pkill -f "python.*src.main"
+
+# Удалить lock файлы
+rm -f data/contracts.db-journal
 ```
 
 ## Best Practices
 
-### ✅ Рекомендуется
-
-1. **Изолированные тесты**
-   ```python
-   # Каждый тест должен работать независимо
-   @pytest.mark.asyncio
-   async def test_isolated(test_db):  # Свежая БД для каждого теста
-       ...
-   ```
-
-2. **Описательные имена**
-   ```python
-   # Хорошо
-   def test_create_organization_with_valid_data():
-       ...
-
-   # Плохо
-   def test_1():
-       ...
-   ```
-
-3. **Arrange-Act-Assert pattern**
-   ```python
-   def test_something():
-       # Arrange - подготовка
-       data = {"key": "value"}
-
-       # Act - действие
-       result = process(data)
-
-       # Assert - проверка
-       assert result == expected
-   ```
-
-4. **Использовать fixtures для общих данных**
-   ```python
-   @pytest.fixture
-   def common_test_data():
-       return {...}
-
-   def test_a(common_test_data):
-       ...
-
-   def test_b(common_test_data):
-       ...
-   ```
-
-### ❌ Не рекомендуется
-
-1. **Тесты зависящие друг от друга**
-   ```python
-   # ПЛОХО
-   def test_step_1():
-       global result
-       result = create_something()
-
-   def test_step_2():  # Зависит от test_step_1!
-       assert result.is_valid()
-   ```
-
-2. **Множественные assertions без контекста**
-   ```python
-   # ПЛОХО
-   def test_many_things():
-       assert a == 1
-       assert b == 2
-       assert c == 3  # Какой именно упал?
-
-   # ХОРОШО
-   def test_many_things():
-       assert a == 1, "Value 'a' should be 1"
-       assert b == 2, "Value 'b' should be 2"
-       assert c == 3, "Value 'c' should be 3"
-   ```
-
-3. **Тестирование implementation details**
-   ```python
-   # ПЛОХО - тестирует внутреннюю реализацию
-   def test_internal_method():
-       obj = MyClass()
-       assert obj._internal_counter == 0
-
-   # ХОРОШО - тестирует публичный API
-   def test_public_behavior():
-       obj = MyClass()
-       assert obj.get_count() == 0
-   ```
-
-## Статистика покрытия
-
-Целевые значения coverage:
-
-| Модуль | Текущий Coverage | Цель |
-|--------|------------------|------|
-| src/webhooks/ | ~95% | 90%+ |
-| src/utils/rate_limiter.py | ~90% | 85%+ |
-| src/indexing/ | ~80% | 80%+ |
-| src/database/ | ~85% | 85%+ |
-| **Общий** | **~85%** | **80%+** |
-
-## Полезные команды
-
-```bash
-# Запустить только быстрые тесты
-pytest -m "not slow"
-
-# Показать самые медленные 10 тестов
-pytest --durations=10
-
-# Запустить тесты параллельно (требует pytest-xdist)
-pytest -n auto
-
-# Генерировать JUnit XML отчет (для CI)
-pytest --junitxml=junit.xml
-
-# Запустить с профилированием
-pytest --profile
-
-# Показать все доступные fixtures
-pytest --fixtures
-
-# Показать все доступные markers
-pytest --markers
-
-# Dry run (собрать тесты без выполнения)
-pytest --collect-only
-```
-
-## Добавление новых тестов
-
-### Шаблон unit теста
+### Написание тестов
 
 ```python
-"""
-Tests for YourModule
-"""
-
 import pytest
-from src.your_module import YourClass
+from src.database.repository import OrganizationRepository
 
+class TestOrganizationRepository:
+    """Тесты для OrganizationRepository."""
 
-def test_your_function_basic():
-    """Test basic functionality."""
-    result = your_function(input_data)
-    assert result == expected
+    @pytest.mark.asyncio
+    async def test_create_organization(self):
+        """Тест создания организации."""
+        # Arrange
+        org_name = "ООО Тест"
 
+        # Act
+        org = await OrganizationRepository.create_organization(
+            session, org_name
+        )
 
-@pytest.mark.asyncio
-async def test_your_async_function():
-    """Test async functionality."""
-    result = await your_async_function()
-    assert result is not None
+        # Assert
+        assert org.id is not None
+        assert org.canonical_name == org_name
 
+    @pytest.mark.asyncio
+    async def test_find_organization_not_found(self):
+        """Тест поиска несуществующей организации."""
+        # Act
+        org = await OrganizationRepository.find_by_name(
+            session, "Не существует"
+        )
+
+        # Assert
+        assert org is None
+```
+
+### Fixtures
+
+```python
+# conftest.py
+import pytest
+from src.database.connection import get_session
 
 @pytest.fixture
-def your_test_fixture():
-    """Fixture for your tests."""
-    return {"test": "data"}
-
-
-def test_with_fixture(your_test_fixture):
-    """Test using custom fixture."""
-    assert your_test_fixture["test"] == "data"
+async def db_session():
+    """Создать тестовую БД сессию."""
+    async for session in get_session():
+        yield session
+        await session.rollback()
 ```
 
-### Шаблон integration теста
+### Маркеры
 
 ```python
-"""
-Integration tests for YourFeature
-"""
+# Медленный тест
+@pytest.mark.slow
+async def test_full_indexing():
+    ...
 
-import pytest
+# Требует API credentials
+@pytest.mark.requires_api
+async def test_gemini_api():
+    ...
 
-
-@pytest.mark.asyncio
-async def test_full_workflow(test_db):
-    """Test complete workflow."""
-    # Create
-    entity = await create_entity(test_db, data)
-    assert entity.id is not None
-
-    # Read
-    retrieved = await get_entity(test_db, entity.id)
-    assert retrieved.id == entity.id
-
-    # Update
-    updated = await update_entity(test_db, entity.id, new_data)
-    assert updated.field == new_data["field"]
-
-    # Delete
-    deleted = await delete_entity(test_db, entity.id)
-    assert deleted is True
+# Запуск только быстрых тестов
+pytest -m "not slow"
 ```
 
-## Дополнительные ресурсы
+## Контрольный список перед релизом
 
-- [pytest документация](https://docs.pytest.org/)
-- [pytest-asyncio](https://pytest-asyncio.readthedocs.io/)
-- [pytest-aiohttp](https://pytest-aiohttp.readthedocs.io/)
-- [pytest-cov](https://pytest-cov.readthedocs.io/)
-- Исходный код тестов: `tests/`
-- Fixtures: `tests/conftest.py`
+- [ ] Все автотесты проходят
+- [ ] Coverage > 80% для критического кода
+- [ ] Ручные тесты выполнены
+- [ ] Тест полной индексации пройден
+- [ ] Тест RAG ответов пройден
+- [ ] Тест webhooks пройден
+- [ ] Проверена работа на тестовом окружении
+- [ ] Документация обновлена
+- [ ] CHANGELOG обновлен

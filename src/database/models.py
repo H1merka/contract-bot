@@ -137,6 +137,19 @@ class Contract(Base):
     chunks_indexed: Mapped[bool] = mapped_column(Boolean, default=False)
     last_indexed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
+    # Soft delete flag (does not modify Google Sheets structure)
+    is_deleted: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        index=True,
+        comment="Soft delete flag - filters out from search results until full reindex"
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        nullable=True,
+        comment="When contract was marked as deleted"
+    )
+
     # Source tracking
     spreadsheet_row_id: Mapped[int | None] = mapped_column(
         Integer,

@@ -46,16 +46,41 @@ async def handle_organization_input(
         embeddings = get_embeddings()
         query_embedding = await embeddings.aembed_query(query)
 
-        matches = await search_organization(
+        raw_matches = await search_organization(
             query_vector=query_embedding,
             top_k=5,
-            score_threshold=0.3
+            score_threshold=0.2  # Lowered from 0.3 for better recall
         )
 
+        # ✅ Filter out organizations with no active contracts
+        matches = []
+        if raw_matches:
+            async for session in get_session():
+                for match in raw_matches:
+                    org_id = match["organization_id"]
+
+                    # Check if organization has active contracts
+                    has_active_contracts = await OrganizationRepository.has_active_contracts(
+                        session, org_id
+                    )
+
+                    if has_active_contracts:
+                        matches.append(match)
+                    else:
+                        logger.debug(
+                            f"Filtered out organization {match['canonical_name']} "
+                            f"(ID: {org_id}): no active contracts"
+                        )
+
         if matches:
-            logger.info(f"Found {len(matches)} organizations via vector search")
+            logger.info(
+                f"Found {len(matches)} organizations via vector search for query '{query}': "
+                f"{[(m['canonical_name'], m['score']) for m in matches]}"
+            )
         else:
-            logger.warning("Vector search returned no results, trying SQL fallback")
+            logger.warning(
+                f"Vector search returned no results for query '{query}', trying SQL fallback"
+            )
 
     except Exception as e:
         logger.error(f"Vector search failed: {e}, falling back to SQL search")
@@ -80,7 +105,10 @@ async def handle_organization_input(
                     })
 
                 if matches:
-                    logger.info(f"Found {len(matches)} organizations via SQL fallback")
+                    logger.info(
+                        f"Found {len(matches)} organizations via SQL fallback for query '{query}': "
+                        f"{[m['canonical_name'] for m in matches]}"
+                    )
 
         except Exception as e:
             logger.error(f"SQL fallback search also failed: {e}", exc_info=True)

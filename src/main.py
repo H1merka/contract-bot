@@ -198,6 +198,7 @@ def main():
     application.add_handler(CommandHandler("reindex", admin.cmd_reindex))
     application.add_handler(CommandHandler("reset", admin.cmd_reset))
     application.add_handler(CommandHandler("debug", admin.cmd_debug))
+    application.add_handler(CommandHandler("debug_org", admin.cmd_debug_org))
     application.add_handler(
         CallbackQueryHandler(admin.handle_reset_confirm, pattern=r"^reset_")
     )

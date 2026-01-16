@@ -186,3 +186,125 @@ async def cmd_debug(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(
             f"Ошибка при выполнении debug: {e}"
         )
+
+
+async def cmd_debug_org(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Handle /debug_org <название> command (admin only).
+
+    Shows detailed diagnostic information about organization search:
+    - Database presence
+    - Qdrant indexing status
+    - Aliases
+    - Vector search results
+    - SQL search results
+    """
+    user_id = update.effective_user.id
+
+    if not is_admin(user_id):
+        await update.message.reply_text("У вас нет прав для этой команды.")
+        return
+
+    # Parse arguments
+    if not context.args:
+        await update.message.reply_text(
+            "Использование: /debug_org <название организации>\n\n"
+            "Пример: /debug_org ООО Посейдон"
+        )
+        return
+
+    org_query = " ".join(context.args)
+    logger.info(f"Admin {user_id} requested debug for organization: {org_query}")
+
+    status_msg = await update.message.reply_text(
+        f"Диагностика организации: {org_query}\n"
+        "Собираю информацию..."
+    )
+
+    try:
+        from src.database.connection import get_session
+        from src.database.repository import OrganizationRepository
+        from src.rag.embeddings import get_embeddings
+        from src.vector_store.search import search_organization
+
+        message = f"🔍 Диагностика: {org_query}\n\n"
+
+        # 1. Check database
+        message += "1️⃣ Поиск в БД (SQLite):\n"
+        async for session in get_session():
+            db_orgs = await OrganizationRepository.search_by_alias(
+                session,
+                org_query,
+                limit=5
+            )
+
+            if db_orgs:
+                message += f"   ✅ Найдено {len(db_orgs)} организаций:\n"
+                for org in db_orgs:
+                    # Get aliases
+                    org_with_aliases = await OrganizationRepository.get_organization_by_id(
+                        session,
+                        org.id,
+                        load_aliases=True
+                    )
+                    aliases_count = len(org_with_aliases.aliases) if org_with_aliases.aliases else 0
+                    message += f"      • {org.canonical_name} (ID: {org.id}, алиасов: {aliases_count})\n"
+
+                    # Show first 3 aliases
+                    if org_with_aliases.aliases:
+                        for alias in org_with_aliases.aliases[:3]:
+                            message += f"        - {alias.alias}\n"
+                        if len(org_with_aliases.aliases) > 3:
+                            message += f"        ... и еще {len(org_with_aliases.aliases) - 3}\n"
+            else:
+                message += "   ❌ Не найдено в БД\n"
+
+        message += "\n"
+
+        # 2. Check vector search
+        message += "2️⃣ Поиск в Qdrant (Vector DB):\n"
+        try:
+            embeddings = get_embeddings()
+            query_embedding = await embeddings.aembed_query(org_query)
+
+            # Try with different thresholds
+            for threshold in [0.5, 0.3, 0.2, 0.1]:
+                matches = await search_organization(
+                    query_vector=query_embedding,
+                    top_k=3,
+                    score_threshold=threshold
+                )
+
+                if matches:
+                    message += f"   Threshold {threshold}: ✅ Найдено {len(matches)}:\n"
+                    for match in matches:
+                        message += f"      • {match['canonical_name']} (score: {match['score']:.3f})\n"
+                    break
+            else:
+                message += "   ❌ Не найдено даже с threshold=0.1\n"
+
+        except Exception as e:
+            message += f"   ❌ Ошибка: {e}\n"
+
+        message += "\n"
+
+        # 3. Recommendations
+        message += "📋 Рекомендации:\n"
+        if not db_orgs:
+            message += "   • Организации нет в БД - запустите /reindex\n"
+        elif not matches:
+            message += "   • Организация есть в БД, но не в Qdrant\n"
+            message += "   • Запустите /reindex для переиндексации\n"
+        elif matches and matches[0].get('score', 0) < 0.3:
+            message += "   • Низкая релевантность поиска (score < 0.3)\n"
+            message += "   • Возможно, проблема с генерацией алиасов\n"
+        else:
+            message += "   ✅ Организация корректно проиндексирована\n"
+
+        await status_msg.edit_text(message)
+
+    except Exception as e:
+        logger.error(f"Debug org command failed: {e}", exc_info=True)
+        await status_msg.edit_text(
+            f"Ошибка при диагностике организации:\n{e}"
+        )

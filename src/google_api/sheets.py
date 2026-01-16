@@ -82,12 +82,12 @@ async def get_sheet_data(
         raise
 
 
-def parse_contract_row(row: List[Any], headers: List[str]) -> Optional[Dict[str, Any]]:
+def parse_contract_row(row: List[Any], headers: List[str], row_number: int = 0) -> Optional[Dict[str, Any]]:
     """
     Parse a contract row from Google Sheets into a dictionary.
 
     ACTUAL columns structure (as of 2025-12-01):
-    0. Название организации (organization_name)
+    0. Название организации (organization_name) ← REQUIRED!
     1. Ответственный (responsible_person)
     2. Тип документа (document_type)
     3. Номер (contract_number)
@@ -110,11 +110,15 @@ def parse_contract_row(row: List[Any], headers: List[str]) -> Optional[Dict[str,
     Args:
         row: List of cell values
         headers: List of header names
+        row_number: Row number in spreadsheet (for logging)
 
     Returns:
         Dictionary with parsed contract data, or None if invalid
     """
-    if not row or len(row) < 4:  # Minimum: organization, responsible, type, number
+    # FIXED: Minimum requirement is only organization name (column 0)
+    # Previously required 4 columns which blocked rows with only organization name
+    if not row or len(row) < 1:
+        logger.debug(f"Row {row_number}: Skipped - completely empty row")
         return None
 
     try:
@@ -172,18 +176,20 @@ def parse_contract_row(row: List[Any], headers: List[str]) -> Optional[Dict[str,
 
         # Validate required fields (только organization_name обязателен)
         if not contract_data["organization_name"]:
-            logger.warning(f"Skipping row with missing required field: organization_name")
+            logger.warning(
+                f"Row {row_number}: Skipped - missing required field 'organization_name'. "
+                f"Row length: {len(row)}"
+            )
             return None
 
         # Если contract_number пустой, генерируем автоматически
         if not contract_data["contract_number"]:
-            # Используем spreadsheet_row_id для генерации уникального номера
-            row_id = contract_data.get("spreadsheet_row_id", "UNKNOWN")
-            contract_data["contract_number"] = f"AUTO_ROW_{row_id}"
+            # Используем row_number для генерации уникального номера
+            contract_data["contract_number"] = f"AUTO_ROW_{row_number}"
             contract_data["_is_auto_generated_number"] = True  # Флаг для metadata chunk
-            logger.debug(
-                f"Generated contract_number: {contract_data['contract_number']} "
-                f"for organization: {contract_data['organization_name']}"
+            logger.info(
+                f"Row {row_number}: Auto-generated contract_number '{contract_data['contract_number']}' "
+                f"for organization '{contract_data['organization_name']}'"
             )
 
         return contract_data
@@ -257,11 +263,24 @@ async def get_all_contracts() -> List[Dict[str, Any]]:
     contracts = []
 
     # Parse each row (skip header)
+    skipped_empty = 0
+    skipped_no_org = 0
+
     for row_index, row in enumerate(data[1:], start=2):
-        contract = parse_contract_row(row, headers)
+        contract = parse_contract_row(row, headers, row_number=row_index)
         if contract:
             contract["spreadsheet_row_id"] = row_index
             contracts.append(contract)
+        else:
+            # Count skip reasons for statistics
+            if not row or len(row) < 1:
+                skipped_empty += 1
+            elif len(row) >= 1 and not row[0].strip():
+                skipped_no_org += 1
 
-    logger.info(f"Parsed {len(contracts)} valid contracts from {len(data)-1} rows")
+    logger.info(
+        f"✅ Parsed {len(contracts)} valid contracts from {len(data)-1} rows "
+        f"(skipped: {skipped_empty} empty, {skipped_no_org} without organization)"
+    )
+
     return contracts

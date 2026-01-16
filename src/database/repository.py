@@ -87,6 +87,22 @@ class OrganizationRepository:
         return result.scalar_one_or_none()
 
     @staticmethod
+    async def find_by_name(
+        session: AsyncSession,
+        canonical_name: str
+    ) -> Optional[Organization]:
+        """Alias for get_organization_by_name (for backward compatibility with tests)."""
+        return await OrganizationRepository.get_organization_by_name(session, canonical_name)
+
+    @staticmethod
+    async def get_all(
+        session: AsyncSession,
+        load_aliases: bool = False
+    ) -> List[Organization]:
+        """Alias for get_all_organizations (for backward compatibility with tests)."""
+        return await OrganizationRepository.get_all_organizations(session, load_aliases)
+
+    @staticmethod
     async def add_aliases(
         session: AsyncSession,
         organization_id: int,
@@ -164,6 +180,39 @@ class OrganizationRepository:
         result = await session.execute(query)
         return list(result.scalars().all())
 
+    @staticmethod
+    async def has_active_contracts(
+        session: AsyncSession,
+        organization_id: int
+    ) -> bool:
+        """
+        Check if organization has any active contracts.
+
+        Active contracts are those with is_deleted=False or is_deleted=NULL.
+
+        Args:
+            session: Database session
+            organization_id: Organization ID
+
+        Returns:
+            True if organization has at least one active contract
+        """
+        query = (
+            select(func.count(Contract.id))
+            .where(
+                Contract.organization_id == organization_id,
+                or_(
+                    Contract.is_deleted == False,
+                    Contract.is_deleted.is_(None)
+                )
+            )
+        )
+
+        result = await session.execute(query)
+        count = result.scalar()
+
+        return count > 0
+
 
 class ContractRepository:
     """Repository for Contract operations."""
@@ -172,26 +221,55 @@ class ContractRepository:
     async def create_contract(
         session: AsyncSession,
         organization_id: int,
-        contract_number: str,
+        contract_data_or_number=None,
+        contract_data=None,  # Support named parameter
         **kwargs
     ) -> Contract:
         """
         Create new contract.
 
+        Supports three call styles:
+        1. create_contract(session, org_id, contract_number, **kwargs) - new style
+        2. create_contract(session, org_id, contract_data_dict) - old style (positional)
+        3. create_contract(session, organization_id=org_id, contract_data=dict) - old style (named)
+
         Args:
             session: Database session
             organization_id: Organization ID
-            contract_number: Contract number
-            **kwargs: Additional contract fields
+            contract_data_or_number: Either contract number (str) or contract data dict
+            contract_data: Contract data dict (for named parameter style)
+            **kwargs: Additional contract fields (when using new style)
 
         Returns:
             Created Contract instance
         """
-        contract = Contract(
-            organization_id=organization_id,
-            contract_number=contract_number,
-            **kwargs
-        )
+        # Handle named parameter 'contract_data='
+        if contract_data is not None:
+            data = contract_data.copy()  # Don't modify original
+            contract_number = data.pop("contract_number", f"AUTO_{organization_id}")
+            contract = Contract(
+                organization_id=organization_id,
+                contract_number=contract_number,
+                **data
+            )
+        # Handle backward compatibility with old API (dict as third positional param)
+        elif isinstance(contract_data_or_number, dict):
+            data = contract_data_or_number.copy()  # Don't modify original
+            contract_number = data.pop("contract_number", f"AUTO_{organization_id}")
+            contract = Contract(
+                organization_id=organization_id,
+                contract_number=contract_number,
+                **data
+            )
+        else:
+            # New style: contract_number as string
+            contract_number = contract_data_or_number or f"AUTO_{organization_id}"
+            contract = Contract(
+                organization_id=organization_id,
+                contract_number=contract_number,
+                **kwargs
+            )
+
         session.add(contract)
         await session.commit()
         await session.refresh(contract)
@@ -213,14 +291,128 @@ class ContractRepository:
         return list(result.scalars().all())
 
     @staticmethod
+    async def get_by_organization(
+        session: AsyncSession,
+        organization_id: int
+    ) -> List[Contract]:
+        """Alias for get_contracts_by_organization (for backward compatibility with tests)."""
+        return await ContractRepository.get_contracts_by_organization(session, organization_id)
+
+    @staticmethod
     async def get_contract_by_number(
         session: AsyncSession,
         contract_number: str
     ) -> Optional[Contract]:
-        """Get contract by number."""
+        """
+        Get contract by number (WITHOUT organization filter).
+
+        ⚠️ WARNING: This can return wrong contract if multiple organizations
+        have the same contract number! Use get_contract_by_number_and_org() instead.
+        """
         query = select(Contract).where(Contract.contract_number == contract_number)
         result = await session.execute(query)
         return result.scalar_one_or_none()
+
+    @staticmethod
+    async def get_contract_by_number_and_org(
+        session: AsyncSession,
+        contract_number: str,
+        organization_id: int
+    ) -> Optional[Contract]:
+        """
+        Get contract by number AND organization (RECOMMENDED).
+
+        This correctly handles cases where multiple organizations
+        have contracts with the same number.
+
+        Args:
+            session: Database session
+            contract_number: Contract number
+            organization_id: Organization ID
+
+        Returns:
+            Contract instance or None
+        """
+        query = select(Contract).where(
+            Contract.contract_number == contract_number,
+            Contract.organization_id == organization_id
+        )
+        result = await session.execute(query)
+        return result.scalar_one_or_none()
+
+    @staticmethod
+    async def get_by_id(
+        session: AsyncSession,
+        contract_id: int
+    ) -> Optional[Contract]:
+        """
+        Get contract by ID.
+
+        Args:
+            session: Database session
+            contract_id: Contract ID
+
+        Returns:
+            Contract instance or None
+        """
+        query = select(Contract).where(Contract.id == contract_id)
+        result = await session.execute(query)
+        return result.scalar_one_or_none()
+
+    @staticmethod
+    async def update_contract(
+        session: AsyncSession,
+        contract_id: int,
+        update_data=None,  # Support dict as third positional param
+        **kwargs
+    ) -> Contract:
+        """
+        Update existing contract with new data from Google Sheets.
+
+        Resets full_text_extracted and chunks_indexed flags to force re-indexing.
+        This ensures updated contracts are re-processed completely.
+
+        Supports two call styles:
+        1. update_contract(session, contract_id, **kwargs) - new style
+        2. update_contract(session, contract_id, update_data_dict) - old style
+
+        Args:
+            session: Database session
+            contract_id: Contract ID to update
+            update_data: Dict with fields to update (for backward compatibility)
+            **kwargs: Fields to update (organization_id, contract_number, amount, etc.)
+
+        Returns:
+            Updated Contract instance
+        """
+        # Handle backward compatibility with dict as third param
+        if update_data is not None:
+            updates = update_data.copy()
+        else:
+            updates = kwargs
+
+        # Always reset indexing flags to force re-processing
+        updates['full_text_extracted'] = False
+        updates['chunks_indexed'] = False
+        updates['last_indexed_at'] = None
+        updates['updated_at'] = datetime.utcnow()
+
+        stmt = (
+            update(Contract)
+            .where(Contract.id == contract_id)
+            .values(**updates)
+        )
+        await session.execute(stmt)
+        await session.commit()
+
+        # Fetch and return updated contract
+        result = await session.execute(
+            select(Contract).where(Contract.id == contract_id)
+        )
+        contract = result.scalar_one()
+
+        logger.info(f"Updated contract ID {contract_id}: {contract.contract_number}")
+        return contract
 
     @staticmethod
     async def update_contract_text(
@@ -258,6 +450,58 @@ class ContractRepository:
         )
         await session.execute(stmt)
         await session.commit()
+
+    @staticmethod
+    async def mark_contract_deleted(
+        session: AsyncSession,
+        contract_id: int
+    ) -> bool:
+        """
+        Mark contract as soft-deleted (does not physically delete).
+
+        This sets is_deleted=True and deleted_at timestamp.
+        Contract will be filtered from search results until full reindex physically deletes it.
+
+        Args:
+            session: Database session
+            contract_id: Contract ID to mark as deleted
+
+        Returns:
+            True if marked, False if contract not found
+        """
+        # Get contract to log details
+        contract_query = select(Contract).where(Contract.id == contract_id)
+        result = await session.execute(contract_query)
+        contract = result.scalar_one_or_none()
+
+        if not contract:
+            logger.warning(f"Contract ID {contract_id} not found for soft delete")
+            return False
+
+        # Mark as deleted
+        stmt = (
+            update(Contract)
+            .where(Contract.id == contract_id)
+            .values(
+                is_deleted=True,
+                deleted_at=datetime.utcnow()
+            )
+        )
+        await session.execute(stmt)
+        await session.commit()
+
+        logger.info(
+            f"Soft-deleted contract: {contract.contract_number} (ID: {contract_id}). "
+            f"Will be physically deleted on next full reindex."
+        )
+        return True
+
+    @staticmethod
+    async def get_deleted_contracts(session: AsyncSession) -> List[Contract]:
+        """Get all soft-deleted contracts for cleanup."""
+        query = select(Contract).where(Contract.is_deleted == True)
+        result = await session.execute(query)
+        return list(result.scalars().all())
 
     @staticmethod
     async def get_unindexed_contracts(session: AsyncSession) -> List[Contract]:

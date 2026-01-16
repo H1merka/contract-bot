@@ -18,6 +18,8 @@ Production-ready Telegram bot for querying contract information using Retrieval-
 - **🆕 Memory Optimization**: Efficient handling of large documents and batch processing
 - **🆕 Improved System Prompt**: Version 2.0 with better RAG accuracy and structured responses
 - **🆕 Auto-Generated Contract Numbers**: Automatic identification for contracts without numbers
+- **🆕 Soft Delete**: Smart deletion that filters contracts from search without modifying Google Sheets
+- **🆕 Prompt Optimization ("Matryoshka")**: 50-65% token savings through intent-based multi-stage prompting
 
 ## Architecture
 
@@ -212,13 +214,10 @@ project-agent/
 ├── docs/                    # Documentation
 │   ├── DEPLOYMENT.md        # Deployment guide
 │   ├── WEBHOOKS.md          # Webhook setup guide
-│   ├── INCREMENTAL_INDEXING.md # 🆕 Incremental indexing guide
-│   ├── PDF_SUPPORT.md       # 🆕 PDF document handling
-│   ├── MEMORY_OPTIMIZATION.md # 🆕 Memory optimization
-│   ├── RATE_LIMITING.md     # Rate limiting guide
 │   ├── TESTING.md           # Testing guide
-│   ├── PROXY_SETUP.md       # Gemini API proxy setup
-│   └── SYSTEMD_FIX.md       # systemd troubleshooting
+│   ├── API.md               # API documentation
+│   ├── MIGRATION_SOFT_DELETE.md # Soft delete migration
+│   └── CHANGELOG_INDEXING_FIX.md # Indexing fixes changelog
 │
 ├── deployment/              # Deployment configurations
 │   └── contract-rag-bot.service # systemd service file
@@ -411,14 +410,11 @@ asyncio.run(index_contracts_by_rows('A5:K5'))
 Comprehensive guides are available in the `docs/` directory:
 
 - **[DEPLOYMENT.md](docs/DEPLOYMENT.md)** - Local, VPS, and Docker deployment guides
-- **[WEBHOOKS.md](docs/WEBHOOKS.md)** - Webhook server setup, Google Apps Script integration, event debouncer
-- **[INCREMENTAL_INDEXING.md](docs/INCREMENTAL_INDEXING.md)** - 🆕 Incremental indexing for changed rows, performance optimization
-- **[PDF_SUPPORT.md](docs/PDF_SUPPORT.md)** - 🆕 PDF document extraction and indexing
-- **[MEMORY_OPTIMIZATION.md](docs/MEMORY_OPTIMIZATION.md)** - 🆕 Memory management for large documents
-- **[RATE_LIMITING.md](docs/RATE_LIMITING.md)** - Rate limiting configuration, exponential backoff, troubleshooting
+- **[WEBHOOKS.md](docs/WEBHOOKS.md)** - Webhook server setup, Google Apps Script integration, smart deletion detection
 - **[TESTING.md](docs/TESTING.md)** - Running tests, coverage reports, writing new tests
-- **[PROXY_SETUP.md](docs/PROXY_SETUP.md)** - Gemini API proxy configuration for regional restrictions
-- **[SYSTEMD_FIX.md](docs/SYSTEMD_FIX.md)** - systemd service troubleshooting and configuration
+- **[API.md](docs/API.md)** - API documentation and usage examples
+- **[MIGRATION_SOFT_DELETE.md](docs/MIGRATION_SOFT_DELETE.md)** - Soft delete migration guide
+- **[CHANGELOG_INDEXING_FIX.md](docs/CHANGELOG_INDEXING_FIX.md)** - Indexing fixes and improvements
 
 ## Security
 

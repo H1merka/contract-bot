@@ -1,45 +1,35 @@
 """
-Pytest Configuration and Fixtures
-
-Shared test fixtures for all test modules.
+Pytest configuration and fixtures for automated tests.
 """
 
 import pytest
+import pytest_asyncio
 import asyncio
 from pathlib import Path
 import tempfile
 import shutil
 
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
+from sqlalchemy.orm import sessionmaker
 
 from src.database.models import Base
-from src.config import settings
 
 
-# Configure asyncio event loop for tests
-@pytest.fixture(scope="session")
-def event_loop():
-    """Create event loop for async tests."""
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
-
-
-@pytest.fixture
-async def test_db():
+@pytest_asyncio.fixture
+async def test_db_session():
     """
-    Create temporary test database.
+    Create temporary test database session.
 
-    Yields:
-        AsyncSession: Database session for testing
+    Creates a new SQLite database for each test, ensuring isolation.
     """
-    # Create temporary directory for test database
-    temp_dir = tempfile.mkdtemp()
-    db_path = Path(temp_dir) / "test.db"
+    # Create temporary database
+    temp_db = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
+    temp_db_path = temp_db.name
+    temp_db.close()
 
-    # Create async engine
+    # Create engine and session
     engine = create_async_engine(
-        f"sqlite+aiosqlite:///{db_path}",
+        f"sqlite+aiosqlite:///{temp_db_path}",
         echo=False
     )
 
@@ -47,76 +37,114 @@ async def test_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    # Create session factory
-    async_session = async_sessionmaker(
-        engine,
-        class_=AsyncSession,
-        expire_on_commit=False
-    )
-
-    # Provide session
-    async with async_session() as session:
+    # Create and yield session
+    async with AsyncSession(engine, expire_on_commit=False) as session:
         yield session
 
     # Cleanup
     await engine.dispose()
-    shutil.rmtree(temp_dir)
+    Path(temp_db_path).unlink(missing_ok=True)
 
 
 @pytest.fixture
-def sample_organization():
-    """Sample organization data for testing."""
+def test_qdrant_storage():
+    """
+    Create temporary Qdrant storage directory.
+
+    Returns path to temporary directory, cleaned up after test.
+    """
+    temp_dir = tempfile.mkdtemp(prefix="test_qdrant_")
+    yield temp_dir
+    shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+@pytest.fixture
+def sample_contract_text():
+    """Sample legal contract text for testing."""
+    return """
+1. ПРЕДМЕТ ДОГОВОРА
+
+1.1. Исполнитель обязуется оказать Заказчику услуги по организации и проведению
+спортивно-развлекательных мероприятий (далее - Услуги), а Заказчик обязуется
+принять и оплатить эти услуги.
+
+1.2. Перечень конкретных услуг определяется в Приложении №1 к настоящему Договору.
+
+2. СТОИМОСТЬ И ПОРЯДОК РАСЧЕТОВ
+
+2.1. Стоимость услуг по настоящему Договору составляет 150 000 (Сто пятьдесят тысяч)
+рублей 00 копеек, в том числе НДС 20%.
+
+2.2. Оплата производится Заказчиком в течение 5 (пяти) банковских дней с момента
+подписания Акта выполненных работ.
+
+3. СРОК ДЕЙСТВИЯ ДОГОВОРА
+
+3.1. Настоящий Договор вступает в силу с момента его подписания и действует
+до 31 декабря 2025 года.
+
+3.2. Договор может быть продлен по соглашению Сторон.
+"""
+
+
+@pytest.fixture
+def sample_organization_data():
+    """Sample organization data."""
     return {
-        "canonical_name": "ООО Тестовая Компания",
+        "canonical_name": "ООО Страйкпланет",
         "responsible_person": "Иванов И.И."
     }
 
 
 @pytest.fixture
-def sample_contract():
-    """Sample contract data for testing."""
+def sample_contract_data():
+    """Sample contract data from Google Sheets."""
+    from datetime import datetime
     return {
-        "contract_number": "123/2024",
         "document_type": "Договор",
-        "contract_date": None,
-        "organization_name": "ООО Тестовая Компания",
-        "service_type": "Консультационные услуги",
-        "status": "Действующий",
-        "amount": 100000.0
+        "contract_number": "ДП-2025-001",
+        "contract_date": datetime(2025, 1, 1),
+        "service_type": "Спортивно-развлекательные услуги",
+        "status": "Действует",
+        "carrier": "ЭДО",
+        "amount": 150000.00,
+        "validity_period": "до 31.12.2025",
+        "prolongation": "Да",
+        "spreadsheet_row_id": 5
     }
 
 
 @pytest.fixture
-def sample_doc_text():
-    """Sample legal document text for testing."""
-    return """
-1. ПРЕДМЕТ ДОГОВОРА
+def mock_gemini_api(monkeypatch):
+    """
+    Mock Gemini API calls to avoid hitting rate limits in tests.
+    """
+    async def mock_embed_query(self, text: str):
+        # Return fake 3072-dim vector
+        return [0.1] * 3072
 
-1.1. Исполнитель обязуется оказать Заказчику консультационные услуги,
-а Заказчик обязуется принять и оплатить эти услуги.
+    async def mock_embed_documents(self, texts: list):
+        return [[0.1] * 3072 for _ in texts]
 
-2. УСЛОВИЯ ОПЛАТЫ
+    async def mock_llm_invoke(self, prompt: str):
+        return "Mock LLM response for testing"
 
-2.1. Стоимость услуг составляет 100 000 (сто тысяч) рублей.
-
-2.2. Оплата производится ежемесячно в течение 5 банковских дней
-с момента предоставления акта выполненных работ.
-
-3. СРОК ДЕЙСТВИЯ
-
-3.1. Договор вступает в силу с момента подписания и действует до 31.12.2024.
-"""
+    # Apply mocks
+    from src.rag import embeddings, llm
+    monkeypatch.setattr(embeddings.GeminiEmbeddings, "embed_query", mock_embed_query)
+    monkeypatch.setattr(embeddings.GeminiEmbeddings, "embed_documents", mock_embed_documents)
+    monkeypatch.setattr(llm.GeminiLLM, "ainvoke", mock_llm_invoke)
 
 
-@pytest.fixture
-def sample_webhook_event():
-    """Sample webhook event for testing."""
-    return {
-        "event_type": "spreadsheet_update",
-        "resource_id": "test_spreadsheet_123",
-        "metadata": {
-            "user": "test@example.com",
-            "timestamp": "2024-01-01T12:00:00Z",
-            "sheet_name": "Contracts"
-        }
-    }
+# Pytest markers
+def pytest_configure(config):
+    """Configure custom markers."""
+    config.addinivalue_line(
+        "markers", "slow: marks tests as slow (deselect with '-m \"not slow\"')"
+    )
+    config.addinivalue_line(
+        "markers", "requires_api: marks tests that require real API credentials"
+    )
+    config.addinivalue_line(
+        "markers", "integration: marks tests as integration tests"
+    )

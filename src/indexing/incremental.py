@@ -142,7 +142,7 @@ async def load_contracts_by_rows(
         row_data = all_data[array_index]
 
         # Parse contract row
-        contract = parse_contract_row(row_data, headers)
+        contract = parse_contract_row(row_data, headers, row_number=row_num)
         if contract:
             contract["spreadsheet_row_id"] = row_num
             contracts.append(contract)
@@ -209,7 +209,7 @@ async def index_contracts_by_rows(
             return {
                 "status": "completed",
                 "total_rows": len(row_numbers),
-                "processed_rows": 0,
+                "processed_contracts": 0,
                 "contracts_indexed": 0,
                 "errors": 0,
                 "duration_seconds": (datetime.now() - start_time).total_seconds(),
@@ -357,19 +357,25 @@ async def index_contracts_by_document_id(
 
 async def delete_contracts_by_rows(row_numbers: List[int]) -> Dict[str, Any]:
     """
-    Delete contracts from database and vector store by row numbers.
+    Soft-delete contracts by marking them as deleted (does NOT physically delete).
 
-    Used when rows are deleted from Google Sheets.
+    Marks contracts as is_deleted=True in database and updates vector store payload.
+    This filters them from search results until next full reindex physically removes them.
+
+    Physical deletion happens during full reindex to ensure consistency.
 
     Args:
-        row_numbers: List of row numbers that were deleted
+        row_numbers: List of row numbers that were deleted from Google Sheets
 
     Returns:
-        Dictionary with deletion results
+        Dictionary with soft-deletion results
     """
-    logger.info(f"Deleting contracts from rows: {row_numbers}")
+    logger.info(f"Soft-deleting contracts from rows: {row_numbers}")
 
-    deleted_count = 0
+    # Import here to avoid circular dependency
+    from src.vector_store.search import mark_chunks_deleted
+
+    marked_deleted_count = 0
     errors = 0
 
     try:
@@ -383,26 +389,39 @@ async def delete_contracts_by_rows(row_numbers: List[int]) -> Dict[str, Any]:
                     )
 
                     if contract:
-                        # Delete from database (cascades to vector store via triggers)
-                        await ContractRepository.delete_contract(session, contract.id)
-                        deleted_count += 1
-                        logger.info(f"Deleted contract from row {row_num}: {contract.contract_number}")
+                        # Check if already deleted
+                        if contract.is_deleted:
+                            logger.debug(f"Contract from row {row_num} already marked as deleted")
+                            continue
+
+                        # Soft-delete in database
+                        await ContractRepository.mark_contract_deleted(session, contract.id)
+
+                        # Update vector store payload
+                        await mark_chunks_deleted(contract.id, is_deleted=True)
+
+                        marked_deleted_count += 1
+                        logger.info(
+                            f"✅ Soft-deleted contract from row {row_num}: {contract.contract_number} "
+                            f"(ID: {contract.id}). Will be physically deleted on next full reindex."
+                        )
                     else:
                         logger.debug(f"No contract found for row {row_num}")
 
                 except Exception as e:
-                    logger.error(f"Failed to delete row {row_num}: {e}")
+                    logger.error(f"Failed to soft-delete row {row_num}: {e}")
                     errors += 1
 
         return {
             "status": "completed",
-            "deleted_count": deleted_count,
+            "deleted_count": marked_deleted_count,  # For backwards compatibility
+            "marked_deleted_count": marked_deleted_count,
             "errors": errors,
             "row_numbers": row_numbers
         }
 
     except Exception as e:
-        logger.error(f"Deletion failed: {e}", exc_info=True)
+        logger.error(f"Soft-deletion failed: {e}", exc_info=True)
         return {
             "status": "failed",
             "error": str(e)

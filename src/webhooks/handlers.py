@@ -27,12 +27,29 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
 
     Args:
         resource_id: Spreadsheet ID
-        metadata: Event metadata (sheet name, user, edited_range, etc.)
+        metadata: Event metadata (sheet name, user, edited_range, deleted_rows, etc.)
     """
     logger.info(f"Handling spreadsheet update: {resource_id}")
     logger.debug(f"Metadata: {metadata}")
 
     try:
+        # Check for deleted rows first (from smart Apps Script)
+        deleted_rows = metadata.get("deleted_rows")
+
+        if deleted_rows and len(deleted_rows) > 0:
+            # Handle deletions
+            logger.info(f"🗑️ Processing deletion of {len(deleted_rows)} rows: {deleted_rows}")
+
+            from src.indexing.incremental import delete_contracts_by_rows
+
+            delete_result = await delete_contracts_by_rows(deleted_rows)
+
+            if delete_result.get("status") == "completed":
+                deleted_count = delete_result.get("marked_deleted_count", 0)
+                logger.info(f"✅ Soft-deleted {deleted_count} contracts from rows: {deleted_rows}")
+            else:
+                logger.error(f"Failed to delete contracts: {delete_result.get('error')}")
+
         # Check if incremental indexing is enabled and edited_range is available
         edited_range = metadata.get("edited_range")
 
@@ -54,20 +71,22 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
                 logger.error(f"Incremental indexing failed: {result.get('error')}")
 
         else:
-            # Fallback to full reindexing
-            if not settings.ENABLE_INCREMENTAL_INDEXING:
+            # Fallback to full reindexing (only if no edited_range and no deleted_rows)
+            if deleted_rows:
+                # Already handled deletions, no need for full reindex
+                logger.info("Deletion handled, no additional indexing needed")
+            elif not settings.ENABLE_INCREMENTAL_INDEXING:
                 logger.info("Incremental indexing disabled, using full reindex")
-            else:
-                logger.warning("No edited_range in metadata, falling back to full reindex")
+                result = await run_full_indexing(trigger="webhook_full")
 
-            result = await run_full_indexing(trigger="webhook_full")
-
-            if result["status"] == "completed":
-                logger.info(
-                    f"Auto-reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
-                )
+                if result["status"] == "completed":
+                    logger.info(
+                        f"Auto-reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
+                    )
+                else:
+                    logger.error(f"Auto-reindex failed: {result.get('error')}")
             else:
-                logger.error(f"Auto-reindex failed: {result.get('error')}")
+                logger.warning("No edited_range and no deleted_rows in metadata")
 
     except Exception as e:
         logger.error(f"Failed to handle spreadsheet update: {e}", exc_info=True)
