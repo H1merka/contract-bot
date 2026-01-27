@@ -7,6 +7,8 @@ Inline and reply keyboards for bot interaction.
 from typing import List
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from src.utils.text_processing import smart_wrap_text, format_multiline_text
+
 
 def create_organization_selection_keyboard(
     organizations: List[dict],
@@ -29,13 +31,15 @@ def create_organization_selection_keyboard(
         name = org["canonical_name"]
         score = org.get("score", 0)
 
-        # Truncate name if too long
-        if len(name) > 40:
-            display_name = name[:37] + "..."
-        else:
-            display_name = name
+        # Use smart wrapping for long names (preserves words)
+        # Max 32 chars per line, max 3 lines for mobile readability
+        display_name = smart_wrap_text(
+            text=name,
+            max_line_length=32,
+            max_lines=3
+        )
 
-        # Add relevance indicator
+        # Add relevance indicator on the last line
         display_name = f"{display_name} [{score:.2f}]"
 
         keyboard.append([
@@ -77,6 +81,86 @@ def create_admin_confirmation_keyboard(action: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 text="Отмена",
                 callback_data=f"{action}_cancel"
+            )
+        ]
+    ]
+
+    return InlineKeyboardMarkup(keyboard)
+
+
+def format_organization_list(organizations: List[dict], max_items: int = 5) -> str:
+    """
+    Format organizations as a numbered text list for Telegram message.
+
+    This function creates a readable numbered list of organizations with
+    proper multiline formatting for long names. Unlike InlineKeyboardButton
+    which doesn't support multiline text, this formats text for message content.
+
+    Args:
+        organizations: List of organization dictionaries with keys:
+                      - organization_id: int
+                      - canonical_name: str
+                      - score: float (optional)
+        max_items: Maximum number of organizations to include (default: 5)
+
+    Returns:
+        Formatted text string ready for Telegram message
+
+    Example output:
+        Найдено организаций: 2
+
+        1️⃣ Общество с ограниченной ответственностью
+           Ломбард «Голд Кредо»
+           📊 Релевантность: 0.85
+
+        2️⃣ ООО "Рога и Копыта"
+           📊 Релевантность: 0.75
+
+        Введите номер (1-2) или 0 для отмены:
+    """
+    if not organizations:
+        return "Организации не найдены."
+
+    count = min(len(organizations), max_items)
+    lines = [f"Найдено организаций: {count}\n"]
+
+    # Number emojis for better visibility
+    number_emojis = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]
+
+    for idx, org in enumerate(organizations[:max_items]):
+        name = org["canonical_name"]
+        score = org.get("score", 0.0)
+
+        # Format organization name with proper line wrapping
+        formatted_name = format_multiline_text(name, max_line_length=50)
+
+        # Build organization entry
+        emoji = number_emojis[idx] if idx < len(number_emojis) else f"{idx + 1}."
+        org_text = f"{emoji} {formatted_name}\n   📊 Релевантность: {score:.2f}\n"
+
+        lines.append(org_text)
+
+    # Add instruction
+    lines.append(f"Введите номер (1-{count}) или 0 для отмены:")
+
+    return "\n".join(lines)
+
+
+def create_cancel_only_keyboard() -> InlineKeyboardMarkup:
+    """
+    Create inline keyboard with only Cancel button.
+
+    Used in combination with text-based selection lists to provide
+    a convenient way to cancel without typing.
+
+    Returns:
+        InlineKeyboardMarkup with single "Отмена" button
+    """
+    keyboard = [
+        [
+            InlineKeyboardButton(
+                text="Отмена",
+                callback_data="org_cancel"
             )
         ]
     ]

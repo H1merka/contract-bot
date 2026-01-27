@@ -169,6 +169,12 @@ def main():
                 )
             ],
             CONFIRMING_ORG: [
+                # Handle text input (number selection or exit phrases)
+                MessageHandler(
+                    filters.TEXT & ~filters.COMMAND,
+                    organization.handle_org_number_input
+                ),
+                # Handle callback from Cancel button
                 CallbackQueryHandler(
                     organization.handle_org_selection,
                     pattern=r"^org_"

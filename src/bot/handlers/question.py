@@ -4,9 +4,10 @@ Question Answering Handler
 
 import logging
 from telegram import Update
-from telegram.ext import ContextTypes
+from telegram.ext import ContextTypes, ConversationHandler
 
 from src.bot.states import WAITING_FOR_QUESTION
+from src.bot.handlers.start import is_exit_phrase_smart
 from src.rag.chain import get_rag_answer
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,14 @@ async def handle_question(
     """
     question = update.message.text.strip()
     user_id = update.effective_user.id
+
+    # Check if user wants to exit conversation (keywords + AI for short phrases)
+    if await is_exit_phrase_smart(question):
+        await update.message.reply_text(
+            "Диалог отменён. Напишите /start для начала новой сессии."
+        )
+        logger.info(f"User {user_id} exited via phrase: {question}")
+        return ConversationHandler.END
 
     # Get selected organization from context
     org_id = context.user_data.get("organization_id")

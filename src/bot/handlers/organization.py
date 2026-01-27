@@ -4,10 +4,15 @@ Organization Selection Handlers
 
 import logging
 from telegram import Update
-from telegram.ext import ContextTypes
+from telegram.ext import ContextTypes, ConversationHandler
 
 from src.bot.states import WAITING_FOR_ORG, CONFIRMING_ORG, WAITING_FOR_QUESTION
-from src.bot.keyboards import create_organization_selection_keyboard
+from src.bot.keyboards import (
+    create_organization_selection_keyboard,
+    format_organization_list,
+    create_cancel_only_keyboard
+)
+from src.bot.handlers.start import is_exit_phrase_smart
 from src.database.connection import get_session
 from src.database.repository import OrganizationRepository
 from src.rag.embeddings import get_embeddings
@@ -36,6 +41,14 @@ async def handle_organization_input(
     """
     query = update.message.text.strip()
     logger.info(f"Organization search query: {query}")
+
+    # Check if user wants to exit conversation (keywords + AI for short phrases)
+    if await is_exit_phrase_smart(query):
+        await update.message.reply_text(
+            "Диалог отменён. Напишите /start для начала новой сессии."
+        )
+        logger.info(f"User {update.effective_user.id} exited via phrase: {query}")
+        return ConversationHandler.END
 
     await update.message.reply_text("Ищу организацию...")
 
@@ -122,15 +135,112 @@ async def handle_organization_input(
         )
         return WAITING_FOR_ORG
 
-    # Show results
-    keyboard = create_organization_selection_keyboard(matches)
+    # Save matches to user context for selection by number
+    context.user_data["org_candidates"] = matches
+
+    # Show results as formatted text list
+    formatted_list = format_organization_list(matches)
+    cancel_keyboard = create_cancel_only_keyboard()
+
     await update.message.reply_text(
-        f"Найдено организаций: {len(matches)}\n"
-        "Выберите нужную:",
-        reply_markup=keyboard
+        formatted_list,
+        reply_markup=cancel_keyboard
     )
 
     return CONFIRMING_ORG
+
+
+async def handle_org_number_input(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+) -> int:
+    """
+    Handle organization selection by number input.
+
+    User enters a number (1-5) to select organization from the list,
+    or 0 to cancel. This is used with text-based organization lists.
+    """
+    user_input = update.message.text.strip()
+    user_id = update.effective_user.id
+
+    # Check if user wants to exit via phrase
+    if await is_exit_phrase_smart(user_input):
+        await update.message.reply_text(
+            "Диалог отменён. Напишите /start для начала новой сессии."
+        )
+        logger.info(f"User {user_id} exited via phrase: {user_input}")
+        return ConversationHandler.END
+
+    # Validate numeric input
+    try:
+        choice = int(user_input)
+    except ValueError:
+        await update.message.reply_text(
+            "Пожалуйста, введите номер организации (число) или 0 для отмены."
+        )
+        return CONFIRMING_ORG
+
+    # Handle cancel (0)
+    if choice == 0:
+        await update.message.reply_text(
+            "Поиск отменён. Напишите название организации:"
+        )
+        # Clear candidates from context
+        context.user_data.pop("org_candidates", None)
+        return WAITING_FOR_ORG
+
+    # Get candidates from context
+    candidates = context.user_data.get("org_candidates", [])
+
+    if not candidates:
+        await update.message.reply_text(
+            "Список организаций устарел. Пожалуйста, начните поиск заново."
+        )
+        return WAITING_FOR_ORG
+
+    # Validate choice range
+    if choice < 1 or choice > len(candidates):
+        await update.message.reply_text(
+            f"Неверный номер. Введите число от 1 до {len(candidates)} или 0 для отмены."
+        )
+        return CONFIRMING_ORG
+
+    # Get selected organization (1-indexed to 0-indexed)
+    selected = candidates[choice - 1]
+    org_id = selected["organization_id"]
+
+    # Get full organization data from database
+    async for session in get_session():
+        org = await OrganizationRepository.get_organization_by_id(
+            session,
+            org_id,
+            load_contracts=True
+        )
+
+        if not org:
+            await update.message.reply_text("Организация не найдена в базе данных.")
+            return WAITING_FOR_ORG
+
+        # Save to context
+        context.user_data["organization_id"] = org.id
+        context.user_data["organization_name"] = org.canonical_name
+
+        # Clear candidates from context
+        context.user_data.pop("org_candidates", None)
+
+        contracts_count = len(org.contracts)
+
+        await update.message.reply_text(
+            f"✅ Выбрана организация:\n{org.canonical_name}\n\n"
+            f"📂 Договоров в базе: {contracts_count}\n\n"
+            "Теперь можете задавать вопросы о договорах с этой организацией."
+        )
+
+        logger.info(
+            f"User {user_id} selected org {org.id} (choice #{choice})"
+        )
+
+        return WAITING_FOR_QUESTION
 
 
 async def handle_org_selection(
@@ -138,20 +248,26 @@ async def handle_org_selection(
     context: ContextTypes.DEFAULT_TYPE
 ) -> int:
     """
-    Handle organization selection from inline keyboard.
+    Handle organization selection from inline keyboard callback (Cancel button).
+
+    This handler is now primarily used for the Cancel button in the
+    cancel-only keyboard shown with text-based organization lists.
     """
     query = update.callback_query
     await query.answer()
 
     if query.data == "org_cancel":
-        await query.edit_message_text("Поиск отменён. Напишите название организации:")
+        await query.message.reply_text("Поиск отменён. Напишите название организации:")
+        # Clear candidates from context
+        context.user_data.pop("org_candidates", None)
         return WAITING_FOR_ORG
 
+    # Legacy support: handle old-style org_<id> callbacks if any exist
     # Extract organization ID
     try:
         org_id = int(query.data.split("_")[1])
     except (IndexError, ValueError):
-        await query.edit_message_text("Ошибка обработки выбора.")
+        await query.message.reply_text("Ошибка обработки выбора.")
         return WAITING_FOR_ORG
 
     # Get organization from database
@@ -163,23 +279,26 @@ async def handle_org_selection(
         )
 
         if not org:
-            await query.edit_message_text("Организация не найдена.")
+            await query.message.reply_text("Организация не найдена.")
             return WAITING_FOR_ORG
 
         # Save to context
         context.user_data["organization_id"] = org.id
         context.user_data["organization_name"] = org.canonical_name
 
+        # Clear candidates from context
+        context.user_data.pop("org_candidates", None)
+
         contracts_count = len(org.contracts)
 
-        await query.edit_message_text(
-            f"Выбрана организация: {org.canonical_name}\n"
-            f"Договоров в базе: {contracts_count}\n\n"
+        await query.message.reply_text(
+            f"✅ Выбрана организация:\n{org.canonical_name}\n\n"
+            f"📂 Договоров в базе: {contracts_count}\n\n"
             "Теперь можете задавать вопросы о договорах с этой организацией."
         )
 
         logger.info(
-            f"User {update.effective_user.id} selected org {org.id}"
+            f"User {update.effective_user.id} selected org {org.id} (via callback)"
         )
 
         return WAITING_FOR_QUESTION
