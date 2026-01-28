@@ -12,6 +12,7 @@ Coordinates the full indexing process:
 
 import logging
 import asyncio
+import signal
 from typing import Optional
 from datetime import datetime
 
@@ -40,6 +41,31 @@ logger = logging.getLogger(__name__)
 
 # Global lock to prevent concurrent full reindexing
 _full_reindex_lock = asyncio.Lock()
+
+# Global flag for graceful shutdown
+_shutdown_requested = False
+_current_indexing_log_id: Optional[int] = None
+
+
+def request_shutdown(signum, frame):
+    """
+    Signal handler for graceful shutdown.
+
+    Called when SIGTERM or SIGINT is received.
+    """
+    global _shutdown_requested
+    _shutdown_requested = True
+    logger.warning(f"⚠️  Shutdown signal received ({signal.Signals(signum).name}), finishing current operation...")
+
+
+def check_shutdown() -> bool:
+    """
+    Check if shutdown was requested.
+
+    Returns:
+        True if shutdown requested
+    """
+    return _shutdown_requested
 
 
 def create_metadata_chunk(contract_data: dict, contract_id: int, organization_name: str) -> dict:
@@ -144,6 +170,12 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
 
     # ✅ Acquire lock to prevent concurrent full reindexing
     async with _full_reindex_lock:
+        global _current_indexing_log_id
+
+        # Register signal handlers for graceful shutdown
+        signal.signal(signal.SIGTERM, request_shutdown)
+        signal.signal(signal.SIGINT, request_shutdown)
+
         logger.info(f"Starting full reindexing (trigger: {trigger})")
         start_time = datetime.now()
 
@@ -151,6 +183,7 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
         async for session in get_session():
             log = await IndexingLogRepository.create_log(session, trigger=trigger)
             log_id = log.id
+            _current_indexing_log_id = log_id
 
         total_contracts = 0
         processed_contracts = 0
@@ -164,8 +197,55 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
         errors = []
 
         try:
-            # Step 1: Fetch contracts from Google Sheets
-            logger.info("Fetching contracts from Google Sheets...")
+            # Step 1: Check if multi-sheet mode is enabled
+            enabled_sheets = settings.get_enabled_sheets()
+
+            if len(enabled_sheets) > 1 or (enabled_sheets and enabled_sheets[0] != settings.GOOGLE_SHEET_NAME):
+                # Multi-sheet mode: Use MultiSheetIndexer
+                logger.info(f"Multi-sheet mode enabled: {len(enabled_sheets)} sheets configured")
+
+                from src.indexing.multi_sheet_indexer import MultiSheetIndexer
+
+                # Create indexer with session
+                async for session in get_session():
+                    indexer = MultiSheetIndexer(session)
+                    multi_result = await indexer.index_all_enabled_sheets()
+
+                # Extract statistics from multi-sheet result
+                total_contracts = multi_result.get("total_contracts", 0)
+                processed_contracts = multi_result.get("total_contracts", 0)
+                contracts_indexed = multi_result.get("total_contracts", 0)
+
+                logger.info(
+                    f"✅ Multi-sheet indexing completed: "
+                    f"{multi_result['indexed_sheets']}/{len(enabled_sheets)} sheets, "
+                    f"{total_contracts} total contracts"
+                )
+
+                # Update log and return
+                duration = (datetime.now() - start_time).total_seconds()
+
+                async for session in get_session():
+                    await IndexingLogRepository.update_log(
+                        session,
+                        log_id,
+                        status="completed",
+                        total_rows=total_contracts,
+                        processed_rows=processed_contracts
+                    )
+
+                return {
+                    "status": "completed",
+                    "total_contracts": total_contracts,
+                    "processed_contracts": processed_contracts,
+                    "contracts_indexed": contracts_indexed,
+                    "indexed_sheets": multi_result['indexed_sheets'],
+                    "failed_sheets": multi_result.get('failed_sheets', 0),
+                    "duration_seconds": duration
+                }
+
+            # Step 1 (fallback): Single-sheet mode - Fetch contracts from Google Sheets
+            logger.info("Single-sheet mode: Fetching contracts from Google Sheets...")
             contracts_data = await get_all_contracts()
             total_contracts = len(contracts_data)
 
@@ -422,6 +502,24 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
                 "status": "failed",
                 "error": str(e)
             }
+        finally:
+            # ✅ Handle graceful shutdown: update log if interrupted
+            if _shutdown_requested and _current_indexing_log_id:
+                logger.warning(f"Updating log {_current_indexing_log_id} as interrupted due to shutdown signal")
+                try:
+                    async for session in get_session():
+                        await IndexingLogRepository.update_log(
+                            session,
+                            _current_indexing_log_id,
+                            status="failed",
+                            errors="Interrupted by shutdown signal (SIGTERM/SIGINT)",
+                            processed_rows=processed_contracts
+                        )
+                except Exception as e:
+                    logger.error(f"Failed to update log on shutdown: {e}")
+
+            # Reset globals
+            _current_indexing_log_id = None
 
 
 async def index_single_contract(contract_data: dict) -> dict:

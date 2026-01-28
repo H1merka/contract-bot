@@ -7,7 +7,7 @@ Environment variables are loaded from .env file.
 
 import os
 from pathlib import Path
-from typing import List
+from typing import List, Dict, Optional
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -59,7 +59,175 @@ class Settings(BaseSettings):
 
     GOOGLE_SHEET_NAME: str = Field(
         default="Contract Registry 2025",
-        description="Sheet name within the spreadsheet"
+        description="Sheet name within the spreadsheet (deprecated - use GOOGLE_SHEETS_CONFIG). NOTE: This has a typo in Google Sheets."
+    )
+
+    # =========================================================================
+    # Multi-Sheet Configuration
+    # =========================================================================
+    GOOGLE_SHEETS_CONFIG: Dict[str, Dict] = Field(
+        default={
+            # Main contract registries (ДП - Договоры подряда)
+            # NOTE: "Contract Registry 2025" has typo in Google Sheets (one 'с' instead of two)
+            "Contract Registry 2025": {
+                "sheet_type": "standard_contract",
+                "enabled": True,
+                "priority": 1,
+                "incremental_indexing": True
+            },
+            "Contract Registry 2024": {
+                "sheet_type": "standard_contract",
+                "enabled": True,
+                "priority": 1,
+                "incremental_indexing": True
+            },
+            "Contract Registry 2023": {
+                "sheet_type": "standard_contract",
+                "enabled": True,
+                "priority": 1,
+                "incremental_indexing": True
+            },
+            "Contract Registry 2022": {
+                "sheet_type": "standard_contract",
+                "enabled": True,
+                "priority": 1,
+                "incremental_indexing": True
+            },
+
+            # Internal contracts (ИР - Исполнительские работы)
+            "Internal Registry 2025": {
+                "sheet_type": "standard_contract",
+                "enabled": True,
+                "priority": 1,
+                "incremental_indexing": True
+            },
+            "Internal Registry 2024": {
+                "sheet_type": "standard_contract",
+                "enabled": True,
+                "priority": 1,
+                "incremental_indexing": True
+            },
+            "Internal Registry 2023": {
+                "sheet_type": "standard_contract",
+                "enabled": True,
+                "priority": 1,
+                "incremental_indexing": True
+            },
+            "Internal Registry 2022": {
+                "sheet_type": "standard_contract",
+                "enabled": True,
+                "priority": 1,
+                "incremental_indexing": True
+            },
+
+            # Special contract types (initially disabled)
+            "NDA": {
+                "sheet_type": "nda",
+                "enabled": False,
+                "priority": 2,
+                "incremental_indexing": False
+            },
+            "Service Memos": {
+                "sheet_type": "service_notes",
+                "enabled": False,
+                "priority": 2,
+                "incremental_indexing": False
+            },
+            "Internal Contracts": {
+                "sheet_type": "internal_contract",
+                "enabled": False,
+                "priority": 2,
+                "incremental_indexing": False
+            },
+            "Agency Contracts": {
+                "sheet_type": "standard_contract",
+                "enabled": False,
+                "priority": 2,
+                "incremental_indexing": False
+            },
+            "Supplier Contracts": {
+                "sheet_type": "supplier_contract",
+                "enabled": False,
+                "priority": 3,
+                "incremental_indexing": False
+            },
+
+            # Client-specific sheets (initially disabled)
+            "Client A 2023": {
+                "sheet_type": "client_specific",
+                "enabled": False,
+                "priority": 2,
+                "incremental_indexing": False
+            },
+            "Client A 2024": {
+                "sheet_type": "client_specific",
+                "enabled": False,
+                "priority": 2,
+                "incremental_indexing": False
+            },
+            "Client A 2022": {
+                "sheet_type": "client_specific",
+                "enabled": False,
+                "priority": 3,
+                "incremental_indexing": False
+            },
+            "Client B": {
+                "sheet_type": "client_specific",
+                "enabled": False,
+                "priority": 3,
+                "incremental_indexing": False
+            },
+            "Client C": {
+                "sheet_type": "custom",
+                "enabled": False,
+                "priority": 3,
+                "incremental_indexing": False
+            },
+            "Client D": {
+                "sheet_type": "custom",
+                "enabled": False,
+                "priority": 3,
+                "incremental_indexing": False
+            },
+
+            # Archive
+            "Archive 2019-2021": {
+                "sheet_type": "standard_contract",
+                "enabled": False,
+                "priority": 4,
+                "incremental_indexing": False
+            },
+
+            # Reference sheets (not for indexing)
+            "Projects & Legal Entities": {
+                "sheet_type": "reference",
+                "enabled": False,
+                "priority": 4,
+                "incremental_indexing": False
+            },
+            "Email Contacts": {
+                "sheet_type": "reference",
+                "enabled": False,
+                "priority": 4,
+                "incremental_indexing": False
+            },
+        },
+        description="Configuration for all Google Sheets in the workbook"
+    )
+
+    AUTO_DISCOVER_SHEETS: bool = Field(
+        default=True,
+        description="Automatically detect new sheets in spreadsheet"
+    )
+
+    AUTO_INDEX_NEW_SHEETS: bool = Field(
+        default=False,
+        description="Automatically index newly discovered sheets (requires manual confirmation if False)"
+    )
+
+    SHEET_TYPES_TO_INDEX: List[str] = Field(
+        default=["standard_contract", "nda", "client_specific"],
+        description="Which sheet types should be indexed (used for filtering)"
     )
 
     # =========================================================================
@@ -226,8 +394,101 @@ class Settings(BaseSettings):
         return Path(self.QDRANT_STORAGE_PATH).resolve()
 
     def is_admin(self, user_id: int) -> bool:
-        """Check if user ID has admin privileges."""
-        return user_id in self.ADMIN_USER_IDS
+        """
+        Check if user ID has admin privileges.
+
+        Checks both static admins (from .env ADMIN_USER_IDS)
+        and runtime admins (from data/runtime_admins.json).
+
+        Args:
+            user_id: Telegram user ID
+
+        Returns:
+            True if user is an administrator
+        """
+        # Check static admins from .env
+        if user_id in self.ADMIN_USER_IDS:
+            return True
+
+        # Check runtime admins from AdminManager
+        from src.database.admin_manager import get_admin_manager
+        admin_manager = get_admin_manager()
+        return admin_manager.is_runtime_admin(user_id)
+
+    # =========================================================================
+    # Multi-Sheet Helper Methods
+    # =========================================================================
+    def get_enabled_sheets(self) -> List[str]:
+        """
+        Get list of all enabled sheet names.
+
+        Returns:
+            List of sheet names with enabled=True
+        """
+        return [
+            name for name, config in self.GOOGLE_SHEETS_CONFIG.items()
+            if config.get("enabled", False)
+        ]
+
+    def get_sheet_config(self, sheet_name: str) -> Optional[Dict]:
+        """
+        Get configuration for a specific sheet.
+
+        Args:
+            sheet_name: Name of the sheet
+
+        Returns:
+            Configuration dictionary or None if not found
+        """
+        return self.GOOGLE_SHEETS_CONFIG.get(sheet_name)
+
+    def is_sheet_enabled(self, sheet_name: str) -> bool:
+        """
+        Check if a sheet is enabled for indexing.
+
+        Args:
+            sheet_name: Name of the sheet
+
+        Returns:
+            True if sheet is enabled
+        """
+        config = self.get_sheet_config(sheet_name)
+        return config.get("enabled", False) if config else False
+
+    def enable_sheet(self, sheet_name: str):
+        """
+        Enable a sheet for indexing.
+
+        Args:
+            sheet_name: Name of the sheet to enable
+        """
+        if sheet_name in self.GOOGLE_SHEETS_CONFIG:
+            self.GOOGLE_SHEETS_CONFIG[sheet_name]["enabled"] = True
+
+    def disable_sheet(self, sheet_name: str):
+        """
+        Disable a sheet from indexing.
+
+        Args:
+            sheet_name: Name of the sheet to disable
+        """
+        if sheet_name in self.GOOGLE_SHEETS_CONFIG:
+            self.GOOGLE_SHEETS_CONFIG[sheet_name]["enabled"] = False
+
+    def get_sheets_by_priority(self, priority: int) -> List[str]:
+        """
+        Get all sheets with a specific priority level.
+
+        Args:
+            priority: Priority level (1=highest)
+
+        Returns:
+            List of sheet names
+        """
+        return [
+            name for name, config in self.GOOGLE_SHEETS_CONFIG.items()
+            if config.get("priority") == priority
+        ]
 
 
 # Singleton instance

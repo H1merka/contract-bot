@@ -156,7 +156,8 @@ async def load_contracts_by_rows(
 async def index_contracts_by_rows(
     edited_range: str,
     trigger: str = "webhook_incremental",
-    max_rows: Optional[int] = None
+    max_rows: Optional[int] = None,
+    sheet_name: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Incrementally reindex contracts from specific rows in Google Sheets.
@@ -168,6 +169,7 @@ async def index_contracts_by_rows(
         edited_range: A1 notation of edited range (e.g., "A10:K10")
         trigger: Trigger source for logging
         max_rows: Maximum rows for incremental (fallback to full if exceeded)
+        sheet_name: Sheet name to index (defaults to config if not specified)
 
     Returns:
         Dictionary with indexing results
@@ -175,7 +177,8 @@ async def index_contracts_by_rows(
     start_time = datetime.now()
     max_rows = max_rows or settings.INCREMENTAL_MAX_ROWS
 
-    logger.info(f"Starting incremental indexing for range: {edited_range} (trigger: {trigger})")
+    sheet_info = f" (sheet: {sheet_name})" if sheet_name else ""
+    logger.info(f"Starting incremental indexing for range: {edited_range}{sheet_info} (trigger: {trigger})")
 
     try:
         # Parse edited range to get row numbers
@@ -202,7 +205,7 @@ async def index_contracts_by_rows(
         logger.info(f"Processing {len(row_numbers)} rows: {row_numbers}")
 
         # Load contracts from specified rows
-        contracts_data = await load_contracts_by_rows(row_numbers)
+        contracts_data = await load_contracts_by_rows(row_numbers, sheet_name=sheet_name)
 
         if not contracts_data:
             logger.warning(f"No valid contracts found in rows: {row_numbers}")
@@ -320,29 +323,60 @@ async def index_contracts_by_document_id(
 
         logger.info(f"Found {len(contracts_to_reindex)} contracts to reindex")
 
-        # Collect row numbers
-        row_numbers = [c.spreadsheet_row_id for c in contracts_to_reindex if c.spreadsheet_row_id]
+        # Group contracts by sheet name (multi-sheet support)
+        from collections import defaultdict
+        contracts_by_sheet = defaultdict(list)
 
-        if not row_numbers:
+        for contract in contracts_to_reindex:
+            if contract.spreadsheet_row_id:
+                sheet_name = contract.source_sheet_name
+                contracts_by_sheet[sheet_name].append(contract.spreadsheet_row_id)
+
+        if not contracts_by_sheet:
             logger.warning("Contracts found but no row numbers available, falling back to full reindex")
             from src.indexing.pipeline import run_full_indexing
             return await run_full_indexing(trigger=f"{trigger}_fallback")
 
-        # Use incremental indexing for these rows
-        # Create fake edited_range from row numbers
-        if len(row_numbers) == 1:
-            edited_range = f"A{row_numbers[0]}:K{row_numbers[0]}"
-        else:
-            # Multiple rows - create comma-separated ranges
-            edited_range = ", ".join([f"A{r}:K{r}" for r in row_numbers])
+        # Reindex each sheet separately
+        total_processed = 0
+        total_indexed = 0
+        total_errors = 0
+        all_results = []
 
-        result = await index_contracts_by_rows(
-            edited_range=edited_range,
-            trigger=trigger
-        )
+        for sheet_name, row_numbers in contracts_by_sheet.items():
+            logger.info(f"Reindexing {len(row_numbers)} contracts from sheet '{sheet_name}'")
 
-        result["document_id"] = document_id
-        result["contracts_found"] = len(contracts_to_reindex)
+            # Create edited_range from row numbers
+            if len(row_numbers) == 1:
+                edited_range = f"A{row_numbers[0]}:K{row_numbers[0]}"
+            else:
+                # Multiple rows - create comma-separated ranges
+                edited_range = ", ".join([f"A{r}:K{r}" for r in row_numbers])
+
+            result = await index_contracts_by_rows(
+                edited_range=edited_range,
+                trigger=trigger,
+                sheet_name=sheet_name
+            )
+
+            all_results.append(result)
+
+            if result.get("status") == "completed":
+                total_processed += result.get("processed_contracts", 0)
+                total_indexed += result.get("contracts_indexed", 0)
+                total_errors += result.get("errors", 0)
+
+        # Aggregate results
+        result = {
+            "status": "completed",
+            "document_id": document_id,
+            "contracts_found": len(contracts_to_reindex),
+            "sheets_processed": len(contracts_by_sheet),
+            "processed_contracts": total_processed,
+            "contracts_indexed": total_indexed,
+            "errors": total_errors,
+            "results_by_sheet": all_results
+        }
 
         return result
 
@@ -355,7 +389,10 @@ async def index_contracts_by_document_id(
         }
 
 
-async def delete_contracts_by_rows(row_numbers: List[int]) -> Dict[str, Any]:
+async def delete_contracts_by_rows(
+    row_numbers: List[int],
+    sheet_name: Optional[str] = None
+) -> Dict[str, Any]:
     """
     Soft-delete contracts by marking them as deleted (does NOT physically delete).
 
@@ -366,11 +403,13 @@ async def delete_contracts_by_rows(row_numbers: List[int]) -> Dict[str, Any]:
 
     Args:
         row_numbers: List of row numbers that were deleted from Google Sheets
+        sheet_name: Sheet name (for multi-sheet support, recommended)
 
     Returns:
         Dictionary with soft-deletion results
     """
-    logger.info(f"Soft-deleting contracts from rows: {row_numbers}")
+    sheet_info = f" from sheet '{sheet_name}'" if sheet_name else ""
+    logger.info(f"Soft-deleting contracts from rows: {row_numbers}{sheet_info}")
 
     # Import here to avoid circular dependency
     from src.vector_store.search import mark_chunks_deleted
@@ -384,10 +423,11 @@ async def delete_contracts_by_rows(row_numbers: List[int]) -> Dict[str, Any]:
         async for session in get_session():
             for row_num in row_numbers:
                 try:
-                    # Find contract by row number
+                    # Find contract by row number (and sheet name if provided)
                     contract = await ContractRepository.get_contract_by_row(
                         session,
-                        row_num
+                        row_num,
+                        sheet_name=sheet_name
                     )
 
                     if contract:

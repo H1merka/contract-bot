@@ -23,16 +23,23 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
     Handle Google Sheets update event.
 
     Triggered after debounce period when spreadsheet is modified.
+
+    Multi-sheet support:
+    - If sheet_name is provided in metadata, indexes only that sheet
+    - If sheet_name is missing, falls back to full reindex of all enabled sheets
+
     Uses incremental indexing if ENABLE_INCREMENTAL_INDEXING is true and edited_range is provided.
 
     Args:
         resource_id: Spreadsheet ID
-        metadata: Event metadata (sheet name, user, edited_range, deleted_rows, etc.)
+        metadata: Event metadata (sheet_name, user, edited_range, deleted_rows, etc.)
     """
     logger.info(f"Handling spreadsheet update: {resource_id}")
     logger.debug(f"Metadata: {metadata}")
 
     try:
+        # Extract sheet name from metadata (for multi-sheet support)
+        sheet_name = metadata.get("sheet_name") or metadata.get("sheetName")
         # Check for deleted rows first (from smart Apps Script)
         deleted_rows = metadata.get("deleted_rows")
 
@@ -42,7 +49,7 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
 
             from src.indexing.incremental import delete_contracts_by_rows
 
-            delete_result = await delete_contracts_by_rows(deleted_rows)
+            delete_result = await delete_contracts_by_rows(deleted_rows, sheet_name=sheet_name)
 
             if delete_result.get("status") == "completed":
                 deleted_count = delete_result.get("marked_deleted_count", 0)
@@ -108,7 +115,8 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
             logger.info(f"Using incremental indexing for range: {edited_range} ({row_count} rows)")
             result = await index_contracts_by_rows(
                 edited_range=edited_range,
-                trigger="webhook_incremental"
+                trigger="webhook_incremental",
+                sheet_name=sheet_name
             )
 
             if result["status"] == "completed":
@@ -126,17 +134,47 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
                 # Already handled deletions, no need for full reindex
                 logger.info("Deletion handled, no additional indexing needed")
             elif not settings.ENABLE_INCREMENTAL_INDEXING:
-                logger.info("Incremental indexing disabled, using full reindex")
-                result = await run_full_indexing(trigger="webhook_full")
+                logger.info("Incremental indexing disabled, checking for per-sheet reindex")
 
-                if result["status"] == "completed":
-                    logger.info(
-                        f"Auto-reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
-                    )
-                elif result["status"] == "skipped":
-                    logger.warning(f"⚠️  Full reindex skipped: {result.get('message', 'Already running')}")
+                # Check if we can do per-sheet reindex
+                if sheet_name and settings.is_sheet_enabled(sheet_name):
+                    logger.info(f"Sheet name provided: '{sheet_name}', using per-sheet reindex")
+
+                    # Use MultiSheetIndexer for single sheet
+                    from src.database.connection import get_session
+                    from src.indexing.multi_sheet_indexer import MultiSheetIndexer
+
+                    async with get_session() as session:
+                        indexer = MultiSheetIndexer(session)
+                        result = await indexer.index_single_sheet(sheet_name)
+
+                    if result["status"] == "success":
+                        logger.info(
+                            f"✅ Per-sheet reindex completed: "
+                            f"{result['indexed_count']} contracts indexed from '{sheet_name}'"
+                        )
+                    else:
+                        logger.error(f"Per-sheet reindex failed: {result.get('error', 'Unknown error')}")
                 else:
-                    logger.error(f"Auto-reindex failed: {result.get('error', 'Unknown error')}")
+                    # Fall back to full reindex of all enabled sheets
+                    if sheet_name:
+                        logger.warning(
+                            f"Sheet '{sheet_name}' not enabled or not found, "
+                            f"falling back to full reindex"
+                        )
+                    else:
+                        logger.info("No sheet name provided, using full reindex of all enabled sheets")
+
+                    result = await run_full_indexing(trigger="webhook_full")
+
+                    if result["status"] == "completed":
+                        logger.info(
+                            f"Auto-reindex completed: {result['processed_contracts']}/{result['total_contracts']} contracts"
+                        )
+                    elif result["status"] == "skipped":
+                        logger.warning(f"⚠️  Full reindex skipped: {result.get('message', 'Already running')}")
+                    else:
+                        logger.error(f"Auto-reindex failed: {result.get('error', 'Unknown error')}")
             else:
                 logger.warning("No edited_range and no deleted_rows in metadata")
 

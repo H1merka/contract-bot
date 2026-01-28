@@ -72,29 +72,55 @@ class GeminiEmbeddings(Embeddings):
 
         return await limiter.execute_with_retry(_do_embed)
 
-    async def aembed_documents(self, texts: List[str]) -> List[List[float]]:
+    async def aembed_documents(self, texts: List[str], batch_size: int = 10) -> List[List[float]]:
         """
-        Async embed multiple documents with rate limiting.
+        Async embed multiple documents with rate limiting and batching.
+
+        Batching optimization: Process texts in batches to reduce API calls.
+        Instead of 100 sequential calls, make 10 concurrent batches of 10.
 
         Args:
             texts: List of texts to embed
+            batch_size: Number of texts to process concurrently (default: 10)
 
         Returns:
             List of embedding vectors
         """
         embeddings = []
 
-        for text in texts:
+        # Process in batches to balance rate limiting and performance
+        for i in range(0, len(texts), batch_size):
+            batch = texts[i:i + batch_size]
+
+            # Process batch concurrently (but with rate limiting per request)
+            batch_tasks = []
+            for text in batch:
+                task = self._embed_single(text, "RETRIEVAL_DOCUMENT")
+                batch_tasks.append(task)
+
             try:
-                embedding = await self._embed_single(text, "RETRIEVAL_DOCUMENT")
-                embeddings.append(embedding)
+                # Wait for all tasks in current batch
+                batch_results = await asyncio.gather(*batch_tasks, return_exceptions=True)
+
+                # Process results
+                for result in batch_results:
+                    if isinstance(result, Exception):
+                        logger.error(f"Failed to embed document after retries: {result}")
+                        # Return zero vector on error to maintain list length
+                        embeddings.append([0.0] * 3072)
+                    else:
+                        embeddings.append(result)
 
             except Exception as e:
-                logger.error(f"Failed to embed document after retries: {e}")
-                # Return zero vector on error to maintain list length
-                embeddings.append([0.0] * 3072)
+                logger.error(f"Failed to process embedding batch: {e}")
+                # Fill with zero vectors for failed batch
+                embeddings.extend([[0.0] * 3072] * len(batch))
 
-        logger.debug(f"Embedded {len(embeddings)} documents")
+            # Small pause between batches
+            if i + batch_size < len(texts):
+                await asyncio.sleep(0.5)
+
+        logger.debug(f"Embedded {len(embeddings)} documents in {(len(texts) + batch_size - 1) // batch_size} batches")
         return embeddings
 
     async def aembed_query(self, text: str) -> List[float]:

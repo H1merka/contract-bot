@@ -89,9 +89,20 @@ async def question_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 **admin.py** - Админ команды
 ```python
-async def reindex_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
-async def reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
-async def debug_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
+async def cmd_reindex(update: Update, context: ContextTypes.DEFAULT_TYPE)
+async def cmd_reset(update: Update, context: ContextTypes.DEFAULT_TYPE)
+async def cmd_debug(update: Update, context: ContextTypes.DEFAULT_TYPE)
+async def cmd_debug_org(update: Update, context: ContextTypes.DEFAULT_TYPE)
+async def cmd_make_me_admin(update: Update, context: ContextTypes.DEFAULT_TYPE)  # 🆕 v2.0.1
+```
+
+**sheet_admin.py** - 🆕 Управление реестрами (v2.0.0)
+```python
+async def cmd_list_sheets(update: Update, context: ContextTypes.DEFAULT_TYPE)
+async def cmd_enable_sheet(update: Update, context: ContextTypes.DEFAULT_TYPE)
+async def cmd_disable_sheet(update: Update, context: ContextTypes.DEFAULT_TYPE)
+async def cmd_sheet_info(update: Update, context: ContextTypes.DEFAULT_TYPE)
+async def cmd_sheet_stats(update: Update, context: ContextTypes.DEFAULT_TYPE)
 ```
 
 #### States
@@ -138,6 +149,28 @@ class Contract(Base):
     is_deleted: bool  # Soft delete flag
     deleted_at: datetime | None
     spreadsheet_row_id: int | None
+    # 🆕 Multi-Sheet Support (v2.0.0)
+    source_sheet_name: str | None  # Which sheet this contract came from
+    source_sheet_type: str | None  # Sheet type classification
+    schema_version: str | None     # Schema version used during indexing
+    raw_data_json: str | None      # Original data preservation for custom sheets
+```
+
+**SheetMetadata** - 🆕 Метаданные реестров (v2.0.0)
+```python
+class SheetMetadata(Base):
+    id: int
+    sheet_name: str               # Name of the sheet
+    sheet_type: str               # Type: standard_contract, nda, custom, etc.
+    schema_version: str           # Schema version identifier
+    column_count: int             # Number of columns detected
+    detected_headers: str         # JSON array of header names
+    field_mapping: str            # JSON mapping of headers to fields
+    last_indexed_at: datetime | None  # Last indexing timestamp
+    indexed_count: int            # Number of indexed records
+    is_enabled: bool              # Whether sheet is enabled for indexing
+    created_at: datetime
+    updated_at: datetime | None
 ```
 
 #### Repository (`repository.py`)
@@ -345,6 +378,170 @@ def get_llm_limiter() -> GeminiRateLimiter
 ```python
 def transliterate_cyrillic_to_latin(text: str) -> str
 def transliterate_latin_to_cyrillic(text: str) -> str
+```
+
+### 9. Multi-Sheet Layer (`src/indexing/`, `src/schema_registry/`, `src/sheet_processing/`)
+
+#### Multi-Sheet Indexer (`multi_sheet_indexer.py`)
+
+```python
+class MultiSheetIndexer:
+    """Orchestrates indexing across multiple sheets."""
+
+    async def index_all_enabled_sheets(self) -> Dict[str, Any]
+    async def index_single_sheet(
+        self,
+        sheet_name: str,
+        update_metadata: bool = True
+    ) -> Dict[str, Any]
+```
+
+**Features:**
+- Sequential processing (one sheet at a time) to avoid OOM
+- Per-sheet error isolation (one failure doesn't block others)
+- Memory monitoring and throttling
+- Rate limit protection with pauses
+- Schema auto-detection and registration
+
+#### Schema Registry (`src/schema_registry/`)
+
+**registry.py** - Central schema storage
+```python
+class SchemaRegistry:
+    def register_schema(self, schema: SheetSchema, save: bool = True)
+    def get_schema(self, sheet_name: str) -> SheetSchema | None
+    def get_all_schemas(self) -> Dict[str, SheetSchema]
+    def save_to_file(self, file_path: str)
+    def load_from_file(self, file_path: str)
+```
+
+**schema_detector.py** - Auto-detection of sheet types
+```python
+class SchemaDetector:
+    def detect_sheet_type(self, headers: List[str]) -> str
+    def create_dynamic_schema(
+        self,
+        sheet_name: str,
+        headers: List[str],
+        sheet_type: str
+    ) -> SheetSchema
+```
+
+**Sheet types:** `standard_contract`, `nda`, `internal_contract`, `service_notes`, `supplier_contract`, `custom`
+
+**field_mapper.py** - Field name normalization
+```python
+class FieldMapper:
+    def normalize_field_name(self, header: str) -> str
+    def get_standard_field(self, header: str) -> str | None
+```
+
+#### Sheet Processors (`src/sheet_processing/`)
+
+**processor_factory.py** - Factory pattern
+```python
+class ProcessorFactory:
+    def register_processor(self, sheet_type: str, processor_class: Type)
+    def get_processor(self, sheet_type: str, sheet_name: str)
+```
+
+**base_processor.py** - Abstract base class
+```python
+class BaseSheetProcessor:
+    async def validate_structure(self, headers: List[str]) -> bool
+    async def parse_row(
+        self,
+        row: List[Any],
+        headers: List[str],
+        row_index: int
+    ) -> Dict[str, Any] | None
+```
+
+**standard_processor.py** - Standard contract sheets (ДП/ИР)
+**nda_processor.py** - NDA sheets
+**custom_processor.py** - Unknown/custom structures
+
+### 10. Admin Management (`src/database/admin_manager.py`)
+
+#### AdminManager Class
+
+```python
+class AdminManager:
+    """
+    Manages runtime administrators.
+
+    Runtime admins are stored in data/runtime_admins.json and persist
+    across bot restarts. This complements the static ADMIN_USER_IDS
+    from .env configuration.
+    """
+
+    def __init__(self, data_dir: str = "./data"):
+        """Initialize AdminManager."""
+
+    def add_admin(self, user_id: int) -> bool:
+        """
+        Add user as runtime administrator.
+
+        Returns:
+            True if user was added, False if already admin
+        """
+
+    def remove_admin(self, user_id: int) -> bool:
+        """
+        Remove user from runtime administrators.
+
+        Returns:
+            True if user was removed, False if was not admin
+        """
+
+    def is_runtime_admin(self, user_id: int) -> bool:
+        """Check if user is runtime administrator."""
+
+    def get_all_runtime_admins(self) -> Set[int]:
+        """Get all runtime administrator IDs."""
+
+    def count(self) -> int:
+        """Get number of runtime administrators."""
+```
+
+#### Singleton Access
+
+```python
+def get_admin_manager() -> AdminManager:
+    """Get singleton AdminManager instance."""
+```
+
+#### Storage
+
+**Location:** `data/runtime_admins.json`
+
+**Format:**
+```json
+{
+  "admin_user_ids": [123456789, 987654321],
+  "description": "Runtime administrators added via /make_me_admin command"
+}
+```
+
+#### Integration
+
+**config.py** - Updated `is_admin()` method:
+```python
+def is_admin(self, user_id: int) -> bool:
+    """
+    Check if user ID has admin privileges.
+
+    Checks both static admins (from .env ADMIN_USER_IDS)
+    and runtime admins (from data/runtime_admins.json).
+    """
+    # Check static admins from .env
+    if user_id in self.ADMIN_USER_IDS:
+        return True
+
+    # Check runtime admins from AdminManager
+    from src.database.admin_manager import get_admin_manager
+    admin_manager = get_admin_manager()
+    return admin_manager.is_runtime_admin(user_id)
 ```
 
 ## Потоки данных

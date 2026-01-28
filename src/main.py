@@ -22,7 +22,7 @@ from telegram.ext import (
 )
 
 from src.config import settings
-from src.bot.handlers import start, organization, question, admin
+from src.bot.handlers import start, organization, question, admin, sheet_admin
 from src.bot.states import WAITING_FOR_ORG, WAITING_FOR_QUESTION, CONFIRMING_ORG
 from src.database.connection import init_database, close_database
 from src.vector_store.client import get_qdrant_client, init_collections, close_qdrant_client
@@ -205,9 +205,17 @@ def main():
     application.add_handler(CommandHandler("reset", admin.cmd_reset))
     application.add_handler(CommandHandler("debug", admin.cmd_debug))
     application.add_handler(CommandHandler("debug_org", admin.cmd_debug_org))
+    application.add_handler(CommandHandler("make_me_admin", admin.cmd_make_me_admin))
     application.add_handler(
         CallbackQueryHandler(admin.handle_reset_confirm, pattern=r"^reset_")
     )
+
+    # Multi-sheet admin commands
+    application.add_handler(CommandHandler("list_sheets", sheet_admin.cmd_list_sheets))
+    application.add_handler(CommandHandler("enable_sheet", sheet_admin.cmd_enable_sheet))
+    application.add_handler(CommandHandler("disable_sheet", sheet_admin.cmd_disable_sheet))
+    application.add_handler(CommandHandler("sheet_info", sheet_admin.cmd_sheet_info))
+    application.add_handler(CommandHandler("sheet_stats", sheet_admin.cmd_sheet_stats))
 
     # Error handler
     application.add_error_handler(error_handler)

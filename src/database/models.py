@@ -156,6 +156,26 @@ class Contract(Base):
         comment="Row number in Google Sheets"
     )
 
+    # Multi-sheet source tracking (NEW)
+    source_sheet_name: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
+        index=True,
+        comment="Name of the source sheet in Google Sheets"
+    )
+    source_sheet_type: Mapped[str | None] = mapped_column(
+        String(100),
+        comment="Type of source sheet (standard_contract, nda, custom, etc.)"
+    )
+    schema_version: Mapped[str | None] = mapped_column(
+        String(20),
+        comment="Schema version used during indexing"
+    )
+    raw_data_json: Mapped[str | None] = mapped_column(
+        Text,
+        comment="Raw data as JSON for custom sheets (preserves original structure)"
+    )
+
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, onupdate=func.now())
@@ -231,4 +251,78 @@ class ResourceMonitoring(Base):
         return (
             f"<ResourceMonitoring(id={self.id}, resource_id='{self.resource_id}', "
             f"type='{self.resource_type}', last_modified={self.last_modified_time})>"
+        )
+
+
+class SheetMetadata(Base):
+    """
+    Metadata about Google Sheets sheets.
+
+    Tracks schema, structure, and indexing status for each sheet
+    in the workbook. Used for multi-sheet support.
+    """
+    __tablename__ = "sheet_metadata"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    # Sheet identification
+    sheet_name: Mapped[str] = mapped_column(
+        String(200),
+        nullable=False,
+        unique=True,
+        index=True,
+        comment="Name of the sheet in Google Sheets"
+    )
+    sheet_type: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+        comment="Type of sheet (standard_contract, nda, custom, etc.)"
+    )
+    schema_version: Mapped[str | None] = mapped_column(
+        String(20),
+        comment="Schema version"
+    )
+
+    # Structure information
+    column_count: Mapped[int | None] = mapped_column(
+        Integer,
+        comment="Number of columns in the sheet"
+    )
+    detected_headers: Mapped[str | None] = mapped_column(
+        Text,
+        comment="JSON array of detected column headers"
+    )
+    field_mapping: Mapped[str | None] = mapped_column(
+        Text,
+        comment="JSON object mapping column indices to field names"
+    )
+
+    # Status
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        index=True,
+        comment="Whether this sheet is enabled for indexing"
+    )
+
+    # Indexing statistics
+    indexed_count: Mapped[int | None] = mapped_column(
+        Integer,
+        default=0,
+        comment="Number of records indexed from this sheet"
+    )
+    last_indexed_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        comment="When this sheet was last indexed"
+    )
+
+    # Timestamps
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, onupdate=func.now())
+
+    def __repr__(self) -> str:
+        return (
+            f"<SheetMetadata(id={self.id}, name='{self.sheet_name}', "
+            f"type='{self.sheet_type}', enabled={self.is_enabled})>"
         )

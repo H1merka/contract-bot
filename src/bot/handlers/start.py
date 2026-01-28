@@ -239,14 +239,14 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 Я бот для работы с договорами. Могу помочь найти информацию в договорах с вашими клиентами.
 
-Как работать со мной:
+📋 Как работать со мной:
 1. Напишите название организации
 2. Я найду её в базе и покажу варианты
 3. Вы выберете нужную организацию
 4. Задайте вопрос о договоре с этой организацией
 
-Команды:
-/help - показать эту справку
+🔧 Основные команды:
+/help - полная справка по всем командам
 /org - выбрать другую организацию
 /cancel - отменить текущий диалог
 
@@ -260,9 +260,20 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle /help command."""
-    help_text = """Доступные команды:
+    """
+    Handle /help command.
 
+    Shows all available commands categorized by role (user vs admin).
+    """
+    from src.config import settings
+
+    user = update.effective_user
+    is_admin = settings.is_admin(user.id)
+
+    # Basic user commands (always shown)
+    help_text = """📖 Справка по командам
+
+👤 Команды для пользователей:
 /start - начать работу с ботом
 /help - показать эту справку
 /org - выбрать другую организацию
@@ -271,12 +282,34 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 💡 Для выхода из диалога также можно написать:
    выход, отмена, стоп, закончить, назад
 
-Примеры вопросов:
+📝 Примеры вопросов:
 • Какие условия оплаты?
 • Какой срок действия договора?
 • Есть ли дополнительные соглашения?
 • Какая сумма договора?
 • Какие услуги предоставляются?"""
+
+    # Add admin commands if user is admin
+    if is_admin:
+        help_text += """
+
+🔐 Команды администратора:
+
+📊 Индексация:
+/reindex - полная переиндексация всех включенных реестров
+/status - статус текущей индексации
+
+📋 Управление реестрами:
+/list_sheets - список всех доступных реестров
+/enable_sheet <название> - включить реестр для индексации
+/disable_sheet <название> - отключить реестр
+/sheet_info <название> - информация о реестре
+/sheet_stats - статистика по всем реестрам
+
+🔍 Диагностика:
+/debug - информация о векторной базе Qdrant
+/debug_org <организация> - диагностика по организации
+/reset - сброс векторной базы (только для экстренных случаев)"""
 
     await update.message.reply_text(help_text)
 

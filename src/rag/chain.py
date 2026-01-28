@@ -51,6 +51,11 @@ def format_chunks(chunks: List[Dict]) -> str:
         # Build source reference
         source = f"[{chunk.get('document_type', 'Документ')} №{chunk['contract_number']}]"
 
+        # Add source sheet information (multi-sheet support)
+        source_sheet = chunk.get('source_sheet_name')
+        if source_sheet:
+            source += f" из реестра «{source_sheet}»"
+
         # Add section hint if available
         if chunk.get('section_hint'):
             source += f" ({chunk['section_hint']})"

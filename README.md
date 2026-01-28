@@ -20,6 +20,8 @@ Production-ready Telegram bot for querying contract information using Retrieval-
 - **🆕 Auto-Generated Contract Numbers**: Automatic identification for contracts without numbers
 - **🆕 Soft Delete**: Smart deletion that filters contracts from search without modifying Google Sheets
 - **🆕 Prompt Optimization ("Matryoshka")**: 50-65% token savings through intent-based multi-stage prompting
+- **🆕 Multi-Sheet Support**: Index 22+ Google Sheets simultaneously with dynamic schema detection
+- **🆕 Runtime Administrator System**: Self-service admin onboarding via `/make_me_admin` command
 
 ## Architecture
 
@@ -127,11 +129,21 @@ Open Telegram, find your bot, and run:
 
 ### Admin Commands
 
-Admin users (configured in `ADMIN_USER_IDS`):
+Admin users (configured in `ADMIN_USER_IDS` or via runtime):
 
-- `/reindex` - Reindex all contracts from Google Sheets
+**General Admin:**
+- `/make_me_admin` - Grant yourself administrator privileges (self-service)
+- `/reindex` - Reindex all enabled contracts from Google Sheets
 - `/reset` - **⚠️ DANGER**: Delete all data and reset database
 - `/debug` - Show Qdrant client debug info and collections status
+- `/debug_org <name>` - Diagnose organization indexing issues
+
+**Multi-Sheet Management:**
+- `/list_sheets` - Show all available sheets with status
+- `/enable_sheet <name>` - Enable sheet for indexing
+- `/disable_sheet <name>` - Disable sheet from indexing
+- `/sheet_info <name>` - Detailed information about specific sheet
+- `/sheet_stats` - Statistics across all configured sheets
 
 ### Example Conversation
 
@@ -155,17 +167,19 @@ project-agent/
 ├── src/
 │   ├── bot/                    # Telegram bot handlers
 │   │   ├── handlers/
-│   │   │   ├── start.py       # /start, /help commands
+│   │   │   ├── start.py       # /start, /help commands (enhanced with roles)
 │   │   │   ├── organization.py # Organization search
 │   │   │   ├── question.py    # Question answering
-│   │   │   └── admin.py       # Admin commands
+│   │   │   ├── admin.py       # Admin commands (/reindex, /make_me_admin)
+│   │   │   └── sheet_admin.py # 🆕 Multi-sheet management commands
 │   │   ├── states.py          # Conversation states
 │   │   └── keyboards.py       # Inline keyboards
 │   │
 │   ├── database/              # SQLite database layer
-│   │   ├── models.py         # SQLAlchemy models
+│   │   ├── models.py         # SQLAlchemy models (+ SheetMetadata)
 │   │   ├── connection.py     # DB connection manager
-│   │   └── repository.py     # CRUD operations
+│   │   ├── repository.py     # CRUD operations (+ SheetMetadataRepository)
+│   │   └── admin_manager.py  # 🆕 Runtime admin management
 │   │
 │   ├── vector_store/         # Qdrant vector database
 │   │   ├── client.py         # Embedded Qdrant client
@@ -182,7 +196,20 @@ project-agent/
 │   │   ├── chunker.py       # Smart legal doc chunker
 │   │   ├── alias_generator.py # Organization aliases
 │   │   ├── pipeline.py      # Indexing orchestrator
-│   │   └── incremental.py   # 🆕 Incremental indexing
+│   │   ├── incremental.py   # Incremental indexing
+│   │   └── multi_sheet_indexer.py # 🆕 Multi-sheet orchestration
+│   │
+│   ├── schema_registry/     # 🆕 Dynamic schema management
+│   │   ├── registry.py      # Schema storage and persistence
+│   │   ├── schema_detector.py # Auto-detection of sheet types
+│   │   └── field_mapper.py  # Field name normalization
+│   │
+│   ├── sheet_processing/    # 🆕 Dynamic sheet processors
+│   │   ├── base_processor.py     # Abstract base class
+│   │   ├── standard_processor.py # Standard contract sheets
+│   │   ├── nda_processor.py      # NDA sheets
+│   │   ├── custom_processor.py   # Unknown/custom structures
+│   │   └── processor_factory.py  # Factory pattern
 │   │
 │   ├── google_api/          # Google APIs integration
 │   │   ├── auth.py          # Service account auth
@@ -205,7 +232,8 @@ project-agent/
 │
 ├── data/                    # Local data storage
 │   ├── qdrant_storage/      # Vector database (auto-created)
-│   └── contracts.db         # SQLite database (auto-created)
+│   ├── contracts.db         # SQLite database (auto-created)
+│   └── runtime_admins.json  # 🆕 Runtime administrators (auto-created)
 │
 ├── tests/                   # Test suite
 │   ├── autotests/           # Automated test scripts
@@ -434,11 +462,31 @@ For issues or questions, contact the development team.
 
 ---
 
-**Version**: 1.2.0
-**Last Updated**: 2026-01-12
+**Version**: 2.0.1
+**Last Updated**: 2026-01-28
 **Python**: 3.12+
 
-## What's New in v1.2.0
+## What's New in v2.0.1
+
+- ✅ **Runtime Administrator System** - Self-service admin onboarding via `/make_me_admin` command
+- ✅ **Persistent Admin Storage** - Runtime admins stored in `data/runtime_admins.json`, persist across restarts
+- ✅ **Dual Admin System** - Static admins (from `.env`) + Runtime admins (from JSON) with identical permissions
+- ✅ **Enhanced /help Command** - Role-based command visibility (users see basic commands, admins see all)
+- ✅ **Improved Welcome Message** - Better onboarding with categorized commands and clear instructions
+
+## What's New in v2.0.0 (Multi-Sheet Support)
+
+- ✅ **Multi-Sheet Indexing** - Support for 22+ Google Sheets simultaneously (from 1 to 22)
+- ✅ **Dynamic Schema Detection** - Auto-detect sheet structures (standard contracts, NDA, custom formats)
+- ✅ **Sheet Management Commands** - `/list_sheets`, `/enable_sheet`, `/disable_sheet`, `/sheet_info`, `/sheet_stats`
+- ✅ **Schema Registry System** - Persistent schema storage with auto-detection and field mapping
+- ✅ **Dynamic Sheet Processors** - Factory pattern for processing different sheet types
+- ✅ **Source Attribution** - Search results show which sheet each contract came from
+- ✅ **Per-Sheet Configuration** - Enable/disable, priority levels, incremental indexing per sheet
+- ✅ **Scalability** - Increased capacity from 228 → 3,550+ contracts (14.5x)
+- ✅ **Sequential Processing** - Memory-safe processing (one sheet at a time, constant ~200MB)
+
+## Previous Updates (v1.2.0)
 
 - ✅ **Incremental Indexing** - Index only changed rows instead of full reindex (massive performance boost)
 - ✅ **PDF Support** - Extract and index text from PDF contract documents

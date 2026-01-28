@@ -12,6 +12,7 @@ from src.bot.keyboards import create_admin_confirmation_keyboard
 from src.indexing.pipeline import run_full_indexing
 from src.database.connection import reset_database
 from src.vector_store.client import reset_collections, debug_qdrant_client, get_all_collections_info
+from src.database.admin_manager import get_admin_manager
 
 logger = logging.getLogger(__name__)
 
@@ -307,4 +308,53 @@ async def cmd_debug_org(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         logger.error(f"Debug org command failed: {e}", exc_info=True)
         await status_msg.edit_text(
             f"Ошибка при диагностике организации:\n{e}"
+        )
+
+
+async def cmd_make_me_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Handle /make_me_admin command.
+
+    Allows any user to add themselves as a runtime administrator.
+    This is useful for self-service admin onboarding.
+
+    Runtime administrators have access to all bot commands (same as static admins from .env).
+    They are stored in data/runtime_admins.json and persist across restarts.
+    """
+    user = update.effective_user
+    user_id = user.id
+    username = user.username or user.first_name
+
+    logger.info(f"User {user_id} ({username}) requested admin privileges")
+
+    # Check if already admin (static or runtime)
+    if settings.is_admin(user_id):
+        await update.message.reply_text(
+            "Вы уже являетесь администратором! 🎉\n\n"
+            "Доступны все команды администратора:\n"
+            "/help - полный список команд"
+        )
+        return
+
+    # Add user as runtime admin
+    admin_manager = get_admin_manager()
+    was_added = admin_manager.add_admin(user_id)
+
+    if was_added:
+        logger.info(f"✅ User {user_id} ({username}) added as runtime admin")
+        await update.message.reply_text(
+            f"Поздравляю, {user.first_name}! 🎉\n\n"
+            "Вы успешно добавлены в список администраторов.\n\n"
+            "Теперь вам доступны команды администратора:\n"
+            "• /reindex - переиндексация договоров\n"
+            "• /list_sheets - список реестров\n"
+            "• /sheet_stats - статистика\n"
+            "• /debug - диагностика системы\n\n"
+            "Используйте /help для полного списка команд."
+        )
+    else:
+        # This should not happen (already checked above), but just in case
+        logger.warning(f"User {user_id} tried to become admin but was already in runtime list")
+        await update.message.reply_text(
+            "Вы уже являетесь администратором."
         )

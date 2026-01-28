@@ -12,7 +12,7 @@ from sqlalchemy import select, update, delete, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from src.database.models import Organization, OrganizationAlias, Contract, IndexingLog
+from src.database.models import Organization, OrganizationAlias, Contract, IndexingLog, SheetMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -532,7 +532,8 @@ class ContractRepository:
     @staticmethod
     async def get_contract_by_row(
         session: AsyncSession,
-        row_number: int
+        row_number: int,
+        sheet_name: Optional[str] = None
     ) -> Optional[Contract]:
         """
         Get contract by spreadsheet row number.
@@ -540,11 +541,17 @@ class ContractRepository:
         Args:
             session: Database session
             row_number: Row number in Google Sheets (1-indexed)
+            sheet_name: Sheet name (optional, for multi-sheet support)
 
         Returns:
             Contract instance or None
         """
         query = select(Contract).where(Contract.spreadsheet_row_id == row_number)
+
+        # Multi-sheet support: filter by sheet_name if provided
+        if sheet_name:
+            query = query.where(Contract.source_sheet_name == sheet_name)
+
         result = await session.execute(query)
         return result.scalar_one_or_none()
 
@@ -673,3 +680,260 @@ class IndexingLogRepository:
         )
         result = await session.execute(query)
         return list(result.scalars().all())
+
+
+class SheetMetadataRepository:
+    """Repository for SheetMetadata operations."""
+
+    @staticmethod
+    async def create_or_update_metadata(
+        session: AsyncSession,
+        sheet_name: str,
+        sheet_type: str,
+        schema_version: str,
+        column_count: int,
+        detected_headers: str,
+        field_mapping: str,
+        indexed_count: int = 0,
+        is_enabled: bool = True
+    ) -> SheetMetadata:
+        """
+        Create or update sheet metadata.
+
+        Args:
+            session: Database session
+            sheet_name: Name of the sheet
+            sheet_type: Type of sheet (standard_contract, nda, custom, etc.)
+            schema_version: Schema version string
+            column_count: Number of columns
+            detected_headers: JSON string of column headers
+            field_mapping: JSON string of field mappings
+            indexed_count: Number of indexed records
+            is_enabled: Whether sheet is enabled
+
+        Returns:
+            SheetMetadata instance (created or updated)
+        """
+        # Check if metadata already exists
+        query = select(SheetMetadata).where(SheetMetadata.sheet_name == sheet_name)
+        result = await session.execute(query)
+        existing = result.scalar_one_or_none()
+
+        if existing:
+            # Update existing metadata
+            stmt = (
+                update(SheetMetadata)
+                .where(SheetMetadata.sheet_name == sheet_name)
+                .values(
+                    sheet_type=sheet_type,
+                    schema_version=schema_version,
+                    column_count=column_count,
+                    detected_headers=detected_headers,
+                    field_mapping=field_mapping,
+                    indexed_count=indexed_count,
+                    last_indexed_at=datetime.utcnow(),
+                    is_enabled=is_enabled,
+                    updated_at=datetime.utcnow()
+                )
+            )
+            await session.execute(stmt)
+            await session.commit()
+
+            # Refresh and return
+            await session.refresh(existing)
+            logger.info(f"Updated metadata for sheet '{sheet_name}'")
+            return existing
+        else:
+            # Create new metadata
+            metadata = SheetMetadata(
+                sheet_name=sheet_name,
+                sheet_type=sheet_type,
+                schema_version=schema_version,
+                column_count=column_count,
+                detected_headers=detected_headers,
+                field_mapping=field_mapping,
+                indexed_count=indexed_count,
+                last_indexed_at=datetime.utcnow(),
+                is_enabled=is_enabled
+            )
+            session.add(metadata)
+            await session.commit()
+            await session.refresh(metadata)
+            logger.info(f"Created metadata for sheet '{sheet_name}'")
+            return metadata
+
+    @staticmethod
+    async def get_metadata_by_name(
+        session: AsyncSession,
+        sheet_name: str
+    ) -> Optional[SheetMetadata]:
+        """
+        Get sheet metadata by name.
+
+        Args:
+            session: Database session
+            sheet_name: Name of the sheet
+
+        Returns:
+            SheetMetadata instance or None
+        """
+        query = select(SheetMetadata).where(SheetMetadata.sheet_name == sheet_name)
+        result = await session.execute(query)
+        return result.scalar_one_or_none()
+
+    @staticmethod
+    async def get_all_metadata(
+        session: AsyncSession,
+        enabled_only: bool = False
+    ) -> List[SheetMetadata]:
+        """
+        Get all sheet metadata.
+
+        Args:
+            session: Database session
+            enabled_only: If True, return only enabled sheets
+
+        Returns:
+            List of SheetMetadata instances
+        """
+        query = select(SheetMetadata).order_by(SheetMetadata.sheet_name)
+
+        if enabled_only:
+            query = query.where(SheetMetadata.is_enabled == True)
+
+        result = await session.execute(query)
+        return list(result.scalars().all())
+
+    @staticmethod
+    async def get_enabled_sheets(
+        session: AsyncSession
+    ) -> List[SheetMetadata]:
+        """
+        Get all enabled sheets.
+
+        Returns:
+            List of enabled SheetMetadata instances
+        """
+        return await SheetMetadataRepository.get_all_metadata(session, enabled_only=True)
+
+    @staticmethod
+    async def update_indexed_count(
+        session: AsyncSession,
+        sheet_name: str,
+        indexed_count: int
+    ) -> bool:
+        """
+        Update the indexed count for a sheet.
+
+        Args:
+            session: Database session
+            sheet_name: Name of the sheet
+            indexed_count: New indexed count
+
+        Returns:
+            True if updated, False if sheet not found
+        """
+        stmt = (
+            update(SheetMetadata)
+            .where(SheetMetadata.sheet_name == sheet_name)
+            .values(
+                indexed_count=indexed_count,
+                last_indexed_at=datetime.utcnow(),
+                updated_at=datetime.utcnow()
+            )
+        )
+        result = await session.execute(stmt)
+        await session.commit()
+
+        if result.rowcount > 0:
+            logger.debug(f"Updated indexed count for '{sheet_name}': {indexed_count}")
+            return True
+        else:
+            logger.warning(f"Sheet metadata not found for '{sheet_name}'")
+            return False
+
+    @staticmethod
+    async def enable_sheet(
+        session: AsyncSession,
+        sheet_name: str
+    ) -> bool:
+        """
+        Enable a sheet.
+
+        Args:
+            session: Database session
+            sheet_name: Name of the sheet
+
+        Returns:
+            True if enabled, False if sheet not found
+        """
+        stmt = (
+            update(SheetMetadata)
+            .where(SheetMetadata.sheet_name == sheet_name)
+            .values(is_enabled=True, updated_at=datetime.utcnow())
+        )
+        result = await session.execute(stmt)
+        await session.commit()
+
+        if result.rowcount > 0:
+            logger.info(f"Enabled sheet '{sheet_name}'")
+            return True
+        else:
+            logger.warning(f"Sheet metadata not found for '{sheet_name}'")
+            return False
+
+    @staticmethod
+    async def disable_sheet(
+        session: AsyncSession,
+        sheet_name: str
+    ) -> bool:
+        """
+        Disable a sheet.
+
+        Args:
+            session: Database session
+            sheet_name: Name of the sheet
+
+        Returns:
+            True if disabled, False if sheet not found
+        """
+        stmt = (
+            update(SheetMetadata)
+            .where(SheetMetadata.sheet_name == sheet_name)
+            .values(is_enabled=False, updated_at=datetime.utcnow())
+        )
+        result = await session.execute(stmt)
+        await session.commit()
+
+        if result.rowcount > 0:
+            logger.info(f"Disabled sheet '{sheet_name}'")
+            return True
+        else:
+            logger.warning(f"Sheet metadata not found for '{sheet_name}'")
+            return False
+
+    @staticmethod
+    async def delete_metadata(
+        session: AsyncSession,
+        sheet_name: str
+    ) -> bool:
+        """
+        Delete sheet metadata.
+
+        Args:
+            session: Database session
+            sheet_name: Name of the sheet
+
+        Returns:
+            True if deleted, False if not found
+        """
+        stmt = delete(SheetMetadata).where(SheetMetadata.sheet_name == sheet_name)
+        result = await session.execute(stmt)
+        await session.commit()
+
+        if result.rowcount > 0:
+            logger.info(f"Deleted metadata for sheet '{sheet_name}'")
+            return True
+        else:
+            logger.warning(f"Sheet metadata not found for '{sheet_name}'")
+            return False
