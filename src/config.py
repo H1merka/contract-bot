@@ -5,6 +5,7 @@ Manages all configuration settings using pydantic-settings.
 Environment variables are loaded from .env file.
 """
 
+import json
 import os
 from pathlib import Path
 from typing import List, Dict, Optional
@@ -16,6 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # This ensures .env is found regardless of working directory
 _PROJECT_ROOT = Path(__file__).parent.parent
 _ENV_FILE = _PROJECT_ROOT / ".env"
+_SHEET_SETTINGS_FILE = _PROJECT_ROOT / "data" / "sheet_settings.json"
 
 
 class Settings(BaseSettings):
@@ -65,154 +67,47 @@ class Settings(BaseSettings):
     # =========================================================================
     # Multi-Sheet Configuration
     # =========================================================================
+    # All sheets use universal processor and are enabled by default.
+    # Admin can disable specific sheets via /disable_sheet command.
+    # No priority - all sheets are equally important.
     GOOGLE_SHEETS_CONFIG: Dict[str, Dict] = Field(
         default={
             # Main contract registries (ДП - Договоры подряда)
             # NOTE: "Contract Registry 2025" has typo in Google Sheets (one 'с' instead of two)
-            "Contract Registry 2025": {
-                "sheet_type": "standard_contract",
-                "enabled": True,
-                "priority": 1,
-                "incremental_indexing": True
-            },
-            "Contract Registry 2024": {
-                "sheet_type": "standard_contract",
-                "enabled": True,
-                "priority": 1,
-                "incremental_indexing": True
-            },
-            "Contract Registry 2023": {
-                "sheet_type": "standard_contract",
-                "enabled": True,
-                "priority": 1,
-                "incremental_indexing": True
-            },
-            "Contract Registry 2022": {
-                "sheet_type": "standard_contract",
-                "enabled": True,
-                "priority": 1,
-                "incremental_indexing": True
-            },
+            "Contract Registry 2025": {"sheet_type": "universal", "enabled": True},
+            "Contract Registry 2024": {"sheet_type": "universal", "enabled": True},
+            "Contract Registry 2023": {"sheet_type": "universal", "enabled": True},
+            "Contract Registry 2022": {"sheet_type": "universal", "enabled": True},
 
             # Internal contracts (ИР - Исполнительские работы)
-            "Internal Registry 2025": {
-                "sheet_type": "standard_contract",
-                "enabled": True,
-                "priority": 1,
-                "incremental_indexing": True
-            },
-            "Internal Registry 2024": {
-                "sheet_type": "standard_contract",
-                "enabled": True,
-                "priority": 1,
-                "incremental_indexing": True
-            },
-            "Internal Registry 2023": {
-                "sheet_type": "standard_contract",
-                "enabled": True,
-                "priority": 1,
-                "incremental_indexing": True
-            },
-            "Internal Registry 2022": {
-                "sheet_type": "standard_contract",
-                "enabled": True,
-                "priority": 1,
-                "incremental_indexing": True
-            },
+            "Internal Registry 2025": {"sheet_type": "universal", "enabled": True},
+            "Internal Registry 2024": {"sheet_type": "universal", "enabled": True},
+            "Internal Registry 2023": {"sheet_type": "universal", "enabled": True},
+            "Internal Registry 2022": {"sheet_type": "universal", "enabled": True},
 
-            # Special contract types (initially disabled)
-            "NDA": {
-                "sheet_type": "nda",
-                "enabled": False,
-                "priority": 2,
-                "incremental_indexing": False
-            },
-            "Service Memos": {
-                "sheet_type": "service_notes",
-                "enabled": False,
-                "priority": 2,
-                "incremental_indexing": False
-            },
-            "Internal Contracts": {
-                "sheet_type": "internal_contract",
-                "enabled": False,
-                "priority": 2,
-                "incremental_indexing": False
-            },
-            "Agency Contracts": {
-                "sheet_type": "standard_contract",
-                "enabled": False,
-                "priority": 2,
-                "incremental_indexing": False
-            },
-            "Supplier Contracts": {
-                "sheet_type": "supplier_contract",
-                "enabled": False,
-                "priority": 3,
-                "incremental_indexing": False
-            },
+            # Special contract types
+            "NDA": {"sheet_type": "universal", "enabled": True},
+            "Service Memos": {"sheet_type": "universal", "enabled": True},
+            "Internal Contracts": {"sheet_type": "universal", "enabled": True},
+            "Agency Contracts": {"sheet_type": "universal", "enabled": True},
+            "Supplier Contracts": {"sheet_type": "universal", "enabled": True},
 
-            # Client-specific sheets (initially disabled)
-            "Client A 2023": {
-                "sheet_type": "client_specific",
-                "enabled": False,
-                "priority": 2,
-                "incremental_indexing": False
-            },
-            "Client A 2024": {
-                "sheet_type": "client_specific",
-                "enabled": False,
-                "priority": 2,
-                "incremental_indexing": False
-            },
-            "Client A 2022": {
-                "sheet_type": "client_specific",
-                "enabled": False,
-                "priority": 3,
-                "incremental_indexing": False
-            },
-            "Client B": {
-                "sheet_type": "client_specific",
-                "enabled": False,
-                "priority": 3,
-                "incremental_indexing": False
-            },
-            "Client C": {
-                "sheet_type": "custom",
-                "enabled": False,
-                "priority": 3,
-                "incremental_indexing": False
-            },
-            "Client D": {
-                "sheet_type": "custom",
-                "enabled": False,
-                "priority": 3,
-                "incremental_indexing": False
-            },
+            # Client-specific sheets
+            "Client A 2023": {"sheet_type": "universal", "enabled": True},
+            "Client A 2024": {"sheet_type": "universal", "enabled": True},
+            "Client A 2022": {"sheet_type": "universal", "enabled": True},
+            "Client B": {"sheet_type": "universal", "enabled": True},
+            "Client C": {"sheet_type": "universal", "enabled": True},
+            "Client D": {"sheet_type": "universal", "enabled": True},
 
             # Archive
-            "Archive 2019-2021": {
-                "sheet_type": "standard_contract",
-                "enabled": False,
-                "priority": 4,
-                "incremental_indexing": False
-            },
+            "Archive 2019-2021": {"sheet_type": "universal", "enabled": True},
 
-            # Reference sheets (not for indexing)
-            "Projects & Legal Entities": {
-                "sheet_type": "reference",
-                "enabled": False,
-                "priority": 4,
-                "incremental_indexing": False
-            },
-            "Email Contacts": {
-                "sheet_type": "reference",
-                "enabled": False,
-                "priority": 4,
-                "incremental_indexing": False
-            },
+            # Reference sheets (emails, legal entities) - also indexed for RAG
+            "Projects & Legal Entities": {"sheet_type": "reference", "enabled": True},
+            "Email Contacts": {"sheet_type": "reference", "enabled": True},
         },
-        description="Configuration for all Google Sheets in the workbook"
+        description="Configuration for all Google Sheets in the workbook. All sheets enabled by default."
     )
 
     AUTO_DISCOVER_SHEETS: bool = Field(
@@ -231,11 +126,28 @@ class Settings(BaseSettings):
     )
 
     # =========================================================================
-    # Qdrant Vector Database - EMBEDDED MODE
+    # Qdrant Vector Database Configuration
     # =========================================================================
+    QDRANT_MODE: str = Field(
+        default="embedded",
+        description="Qdrant mode: 'embedded' (in-process) or 'server' (external)"
+    )
+
+    QDRANT_HOST: str = Field(
+        default="localhost",
+        description="Qdrant server host (used when QDRANT_MODE=server)"
+    )
+
+    QDRANT_PORT: int = Field(
+        default=6333,
+        ge=1,
+        le=65535,
+        description="Qdrant server port (used when QDRANT_MODE=server)"
+    )
+
     QDRANT_STORAGE_PATH: str = Field(
         default="./data/qdrant_storage",
-        description="Local storage path for Qdrant embedded database"
+        description="Local storage path for Qdrant embedded database (used when QDRANT_MODE=embedded)"
     )
 
     # =========================================================================
@@ -382,6 +294,17 @@ class Settings(BaseSettings):
         return v
 
     # =========================================================================
+    # Post-init: Load persistent sheet settings
+    # =========================================================================
+    def model_post_init(self, __context) -> None:
+        """
+        Called after model initialization.
+
+        Loads persistent sheet settings from file to override defaults.
+        """
+        self._load_sheet_settings()
+
+    # =========================================================================
     # Helper Methods
     # =========================================================================
     def get_database_url(self) -> str:
@@ -455,41 +378,69 @@ class Settings(BaseSettings):
         config = self.get_sheet_config(sheet_name)
         return config.get("enabled", False) if config else False
 
+    def _load_sheet_settings(self) -> None:
+        """
+        Load sheet enabled/disabled settings from persistent file.
+
+        Merges saved settings with default configuration.
+        """
+        if _SHEET_SETTINGS_FILE.exists():
+            try:
+                with open(_SHEET_SETTINGS_FILE, "r", encoding="utf-8") as f:
+                    saved_settings = json.load(f)
+
+                # Apply saved settings to config
+                for sheet_name, enabled in saved_settings.items():
+                    if sheet_name in self.GOOGLE_SHEETS_CONFIG:
+                        self.GOOGLE_SHEETS_CONFIG[sheet_name]["enabled"] = enabled
+
+            except Exception as e:
+                # Log error but don't crash - use default settings
+                import logging
+                logging.getLogger(__name__).warning(
+                    f"Failed to load sheet settings from {_SHEET_SETTINGS_FILE}: {e}"
+                )
+
+    def _save_sheet_settings(self) -> None:
+        """
+        Save sheet enabled/disabled settings to persistent file.
+        """
+        settings_dict = {
+            name: config.get("enabled", False)
+            for name, config in self.GOOGLE_SHEETS_CONFIG.items()
+        }
+
+        try:
+            _SHEET_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with open(_SHEET_SETTINGS_FILE, "w", encoding="utf-8") as f:
+                json.dump(settings_dict, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).error(
+                f"Failed to save sheet settings to {_SHEET_SETTINGS_FILE}: {e}"
+            )
+
     def enable_sheet(self, sheet_name: str):
         """
-        Enable a sheet for indexing.
+        Enable a sheet for indexing (persistent).
 
         Args:
             sheet_name: Name of the sheet to enable
         """
         if sheet_name in self.GOOGLE_SHEETS_CONFIG:
             self.GOOGLE_SHEETS_CONFIG[sheet_name]["enabled"] = True
+            self._save_sheet_settings()
 
     def disable_sheet(self, sheet_name: str):
         """
-        Disable a sheet from indexing.
+        Disable a sheet from indexing (persistent).
 
         Args:
             sheet_name: Name of the sheet to disable
         """
         if sheet_name in self.GOOGLE_SHEETS_CONFIG:
             self.GOOGLE_SHEETS_CONFIG[sheet_name]["enabled"] = False
-
-    def get_sheets_by_priority(self, priority: int) -> List[str]:
-        """
-        Get all sheets with a specific priority level.
-
-        Args:
-            priority: Priority level (1=highest)
-
-        Returns:
-            List of sheet names
-        """
-        return [
-            name for name, config in self.GOOGLE_SHEETS_CONFIG.items()
-            if config.get("priority") == priority
-        ]
-
+            self._save_sheet_settings()
 
 # Singleton instance
 settings = Settings()

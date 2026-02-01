@@ -14,7 +14,7 @@ from src.bot.keyboards import (
 )
 from src.bot.handlers.start import is_exit_phrase_smart
 from src.database.connection import get_session
-from src.database.repository import OrganizationRepository
+from src.database.repository import OrganizationRepository, ContractRepository
 from src.rag.embeddings import get_embeddings
 from src.vector_store.search import search_organization
 
@@ -134,6 +134,13 @@ async def handle_organization_input(
             "что данные проиндексированы командой /reindex"
         )
         return WAITING_FOR_ORG
+
+    # Enrich matches with sheet information
+    async for session in get_session():
+        for match in matches:
+            org_id = match["organization_id"]
+            sheets = await ContractRepository.get_sheets_for_organization(session, org_id)
+            match["sheets"] = sheets
 
     # Save matches to user context for selection by number
     context.user_data["org_candidates"] = matches

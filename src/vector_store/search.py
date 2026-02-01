@@ -445,3 +445,39 @@ async def mark_chunks_deleted(contract_id: int, is_deleted: bool = True) -> bool
     except Exception as e:
         logger.error(f"Failed to mark chunks as deleted for contract {contract_id}: {e}")
         return False
+
+
+async def delete_chunks_by_sheet(sheet_name: str) -> int:
+    """
+    Delete all chunks for a specific sheet from vector database.
+
+    Used when a sheet is deleted from Google Sheets.
+
+    Args:
+        sheet_name: Source sheet name
+
+    Returns:
+        Number of deleted points (approximate, may be 0 if collection doesn't track count)
+    """
+    client = get_qdrant_client()
+
+    try:
+        # Delete all chunks with matching source_sheet_name
+        result = client.delete(
+            collection_name=CONTRACT_CHUNKS_COLLECTION,
+            points_selector=Filter(
+                must=[
+                    FieldCondition(
+                        key="source_sheet_name",
+                        match=MatchValue(value=sheet_name)
+                    )
+                ]
+            )
+        )
+
+        logger.info(f"Deleted all chunks for sheet '{sheet_name}' from Qdrant")
+        return 1  # Qdrant doesn't return count, return 1 to indicate success
+
+    except Exception as e:
+        logger.error(f"Failed to delete chunks for sheet '{sheet_name}': {e}")
+        return 0

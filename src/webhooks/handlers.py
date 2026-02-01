@@ -2,6 +2,13 @@
 Webhook Event Handlers
 
 Handles incoming webhook events from Google Apps Script.
+
+Supports:
+- Row additions/edits (incremental indexing)
+- Row deletions (soft-delete)
+- Column changes (schema reindex)
+- New sheet discovery (auto-add and index)
+- Sheet deletion (remove all data for sheet)
 """
 
 import logging
@@ -12,7 +19,12 @@ from src.webhooks.debouncer import get_debouncer
 from src.indexing.pipeline import run_full_indexing
 from src.indexing.incremental import (
     index_contracts_by_rows,
-    index_contracts_by_document_id
+    index_contracts_by_document_id,
+    handle_new_sheet,
+    handle_sheet_deleted,
+    check_schema_changes,
+    handle_column_change,
+    detect_and_delete_missing_rows
 )
 
 logger = logging.getLogger(__name__)
@@ -24,15 +36,16 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
 
     Triggered after debounce period when spreadsheet is modified.
 
-    Multi-sheet support:
-    - If sheet_name is provided in metadata, indexes only that sheet
-    - If sheet_name is missing, falls back to full reindex of all enabled sheets
-
-    Uses incremental indexing if ENABLE_INCREMENTAL_INDEXING is true and edited_range is provided.
+    Supports:
+    - Row edits (incremental indexing with UniversalProcessor)
+    - Row deletions (soft-delete)
+    - Column additions/deletions (schema reindex)
+    - New sheet discovery (auto-add and index)
+    - Sheet deletion (remove all data for deleted sheet)
 
     Args:
         resource_id: Spreadsheet ID
-        metadata: Event metadata (sheet_name, user, edited_range, deleted_rows, etc.)
+        metadata: Event metadata (sheet_name, user, edited_range, deleted_rows, change_type, etc.)
     """
     logger.info(f"Handling spreadsheet update: {resource_id}")
     logger.debug(f"Metadata: {metadata}")
@@ -40,8 +53,62 @@ async def handle_spreadsheet_update(resource_id: str, metadata: Dict[str, Any]) 
     try:
         # Extract sheet name from metadata (for multi-sheet support)
         sheet_name = metadata.get("sheet_name") or metadata.get("sheetName")
-        # Check for deleted rows first (from smart Apps Script)
+        change_type = metadata.get("change_type")  # NEW: column_added, column_deleted, sheet_added
         deleted_rows = metadata.get("deleted_rows")
+
+        # Handle new sheet discovery
+        if change_type == "sheet_added" and sheet_name:
+            logger.info(f"🆕 New sheet event: '{sheet_name}'")
+            result = await handle_new_sheet(sheet_name)
+            logger.info(f"New sheet handling result: {result}")
+            return
+
+        # Handle sheet deletion
+        if change_type == "sheet_deleted" and sheet_name:
+            logger.info(f"🗑️ Sheet deleted event: '{sheet_name}'")
+            result = await handle_sheet_deleted(sheet_name)
+            if result["status"] == "completed":
+                logger.info(
+                    f"✅ Sheet deletion completed: {result['deleted_contracts']} contracts removed "
+                    f"from '{sheet_name}'"
+                )
+            else:
+                logger.error(f"Sheet deletion failed: {result.get('error', 'Unknown')}")
+            return
+
+        # Handle column changes (triggers schema reindex)
+        if change_type in ("column_added", "column_deleted") and sheet_name:
+            logger.info(f"📊 Column change event: {change_type} in '{sheet_name}'")
+            result = await handle_column_change(sheet_name, change_type)
+            logger.info(f"Column change handling result: {result}")
+            return
+
+        # Check if sheet exists in config (auto-discover if not)
+        if sheet_name and not settings.get_sheet_config(sheet_name):
+            logger.info(f"🔍 Sheet '{sheet_name}' not in config - auto-discovering")
+            result = await handle_new_sheet(sheet_name)
+            if result["status"] == "error":
+                logger.error(f"Failed to auto-discover sheet: {result}")
+            # Continue processing even after auto-discovery
+
+        # Handle force full reindex request
+        if metadata.get("force_full_reindex"):
+            logger.info("🔄 Force full reindex requested via webhook")
+            result = await run_full_indexing(trigger="webhook_manual")
+            if result["status"] == "completed":
+                logger.info(f"✅ Force reindex completed: {result['processed_contracts']} contracts")
+            else:
+                logger.error(f"Force reindex failed: {result.get('error', 'Unknown')}")
+            return
+
+        # Handle row deletion event without specific row numbers
+        # (detects missing rows by comparing DB with Google Sheets)
+        if change_type == "row_deleted" and not deleted_rows and sheet_name:
+            logger.info(f"🗑️ Row deletion detected in '{sheet_name}' (rows unknown)")
+            # Detect and delete missing rows
+            result = await detect_and_delete_missing_rows(sheet_name)
+            logger.info(f"Deletion detection result: {result}")
+            return
 
         if deleted_rows and len(deleted_rows) > 0:
             # Handle deletions

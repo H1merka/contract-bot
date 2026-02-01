@@ -3,6 +3,8 @@ Incremental Indexing Module
 
 Handles selective reindexing of only changed contracts instead of full reindex.
 This significantly improves performance when small changes are made to Google Sheets.
+
+Updated to use UniversalProcessor for compatibility with any sheet structure.
 """
 
 import logging
@@ -13,8 +15,9 @@ from datetime import datetime
 from src.config import settings
 from src.database.connection import get_session
 from src.database.repository import OrganizationRepository, ContractRepository
-from src.google_api.sheets import get_sheet_data, parse_contract_row
+from src.google_api.sheets import get_sheet_data
 from src.indexing.pipeline import index_single_contract
+from src.sheet_processing import get_processor_factory, UniversalProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -102,8 +105,7 @@ async def load_contracts_by_rows(
     """
     Load contract data from Google Sheets for specific rows.
 
-    Uses Google Sheets API to fetch only the specified rows
-    instead of loading the entire sheet.
+    Uses UniversalProcessor for compatibility with ANY sheet structure.
 
     Args:
         row_numbers: List of row numbers to load (1-indexed, including header)
@@ -115,20 +117,32 @@ async def load_contracts_by_rows(
     if not row_numbers:
         return []
 
-    logger.info(f"Loading {len(row_numbers)} rows from Google Sheets: {row_numbers}")
+    # Use default sheet if not specified
+    if not sheet_name:
+        sheet_name = settings.GOOGLE_SHEET_NAME
+
+    logger.info(f"Loading {len(row_numbers)} rows from sheet '{sheet_name}': {row_numbers}")
 
     # Load full sheet data
-    # TODO: Optimize with batch API calls for specific ranges
     all_data = await get_sheet_data(sheet_name=sheet_name)
 
     if not all_data or len(all_data) < 2:
-        logger.warning("Sheet is empty or has no data rows")
+        logger.warning(f"Sheet '{sheet_name}' is empty or has no data rows")
         return []
 
     # Extract header (row 1)
     headers = all_data[0]
 
-    # Extract requested rows
+    # Get sheet config and create universal processor
+    sheet_config = settings.get_sheet_config(sheet_name)
+    sheet_type = sheet_config.get("sheet_type", "universal") if sheet_config else "universal"
+
+    processor = UniversalProcessor(sheet_name=sheet_name, sheet_type=sheet_type)
+
+    # Validate structure
+    await processor.validate_structure(headers)
+
+    # Extract requested rows using UniversalProcessor
     contracts = []
     for row_num in row_numbers:
         # row_num is 1-indexed, but array is 0-indexed
@@ -141,13 +155,19 @@ async def load_contracts_by_rows(
 
         row_data = all_data[array_index]
 
-        # Parse contract row
-        contract = parse_contract_row(row_data, headers, row_number=row_num)
-        if contract:
-            contract["spreadsheet_row_id"] = row_num
-            contracts.append(contract)
-        else:
-            logger.debug(f"Row {row_num} skipped (empty or invalid)")
+        # Parse using UniversalProcessor (supports any structure)
+        try:
+            contract = await processor.parse_row(row_data, headers, row_num)
+            if contract:
+                contract["spreadsheet_row_id"] = row_num
+                contract["source_sheet_name"] = sheet_name
+                contract["source_sheet_type"] = sheet_type
+                contracts.append(contract)
+            else:
+                logger.debug(f"Row {row_num} skipped (empty or invalid)")
+        except Exception as e:
+            logger.warning(f"Failed to parse row {row_num}: {e}")
+            continue
 
     logger.info(f"Loaded {len(contracts)} valid contracts from {len(row_numbers)} rows")
     return contracts
@@ -479,5 +499,407 @@ async def delete_contracts_by_rows(
         logger.error(f"Soft-deletion failed: {e}", exc_info=True)
         return {
             "status": "failed",
+            "error": str(e)
+        }
+
+
+async def detect_and_delete_missing_rows(sheet_name: str) -> Dict[str, Any]:
+    """
+    Detect rows that were deleted from Google Sheets and soft-delete them.
+
+    Compares current row IDs in Google Sheets with row IDs in database.
+    Any rows present in DB but missing from Sheets are marked as deleted.
+
+    Also removes organizations from Qdrant if they have no remaining contracts.
+
+    Args:
+        sheet_name: Sheet name to check
+
+    Returns:
+        Dictionary with detection and deletion results
+    """
+    logger.info(f"🔍 Detecting deleted rows for sheet '{sheet_name}'")
+
+    try:
+        # Import dependencies
+        from src.google_api.sheets import get_sheet_data
+        from src.database.connection import get_session
+        from src.database.repository import ContractRepository, OrganizationRepository
+        from src.vector_store.search import delete_organization_vectors, mark_chunks_deleted
+
+        # Step 1: Get current data from Google Sheets
+        sheet_data = await get_sheet_data(sheet_name=sheet_name)
+        if not sheet_data or len(sheet_data) < 2:
+            logger.warning(f"Sheet '{sheet_name}' is empty or has only header")
+            return {
+                "status": "completed",
+                "sheet_name": sheet_name,
+                "message": "Sheet is empty",
+                "deleted_count": 0
+            }
+
+        # Step 2: Extract current row numbers from Google Sheets
+        # Row numbers are 1-indexed: row 1 = header, row 2 = first data row
+        current_row_ids = set()
+        for idx, row in enumerate(sheet_data):
+            if idx == 0:
+                continue  # Skip header
+            row_num = idx + 1  # Convert to 1-indexed
+            # Check if row has any data
+            if any(cell for cell in row if cell):
+                current_row_ids.add(row_num)
+
+        logger.info(f"Found {len(current_row_ids)} rows in Google Sheets for '{sheet_name}'")
+
+        # Step 3: Get row IDs from database for this sheet
+        db_row_ids = set()
+        db_contracts = []
+
+        async for session in get_session():
+            contracts = await ContractRepository.get_contracts_by_sheet(session, sheet_name)
+            for contract in contracts:
+                if contract.spreadsheet_row_id and not contract.is_deleted:
+                    db_row_ids.add(contract.spreadsheet_row_id)
+                    db_contracts.append(contract)
+            break
+
+        logger.info(f"Found {len(db_row_ids)} active contracts in DB for '{sheet_name}'")
+
+        # Step 4: Find rows that are in DB but not in Google Sheets (deleted rows)
+        deleted_row_ids = db_row_ids - current_row_ids
+
+        if not deleted_row_ids:
+            logger.info(f"No deleted rows detected for '{sheet_name}'")
+            return {
+                "status": "completed",
+                "sheet_name": sheet_name,
+                "deleted_count": 0,
+                "message": "No deleted rows found"
+            }
+
+        logger.info(f"🗑️ Detected {len(deleted_row_ids)} deleted rows: {sorted(deleted_row_ids)}")
+
+        # Step 5: Soft-delete the contracts and update Qdrant
+        deleted_count = 0
+        affected_org_ids = set()
+
+        async for session in get_session():
+            for contract in db_contracts:
+                if contract.spreadsheet_row_id in deleted_row_ids:
+                    try:
+                        # Soft-delete in database
+                        await ContractRepository.mark_contract_deleted(session, contract.id)
+
+                        # Mark chunks as deleted in Qdrant
+                        await mark_chunks_deleted(contract.id, is_deleted=True)
+
+                        deleted_count += 1
+                        affected_org_ids.add(contract.organization_id)
+
+                        logger.info(
+                            f"✅ Soft-deleted contract from row {contract.spreadsheet_row_id}: "
+                            f"{contract.contract_number} (ID: {contract.id})"
+                        )
+                    except Exception as e:
+                        logger.error(f"Failed to delete contract {contract.id}: {e}")
+            break
+
+        # Step 6: Check if affected organizations have any remaining contracts
+        # If not, remove them from Qdrant
+        orgs_removed = 0
+
+        async for session in get_session():
+            for org_id in affected_org_ids:
+                remaining = await ContractRepository.count_active_contracts_by_org(session, org_id)
+                if remaining == 0:
+                    # Organization has no more contracts - remove from Qdrant
+                    await delete_organization_vectors(org_id)
+                    orgs_removed += 1
+                    logger.info(f"🗑️ Removed organization {org_id} from Qdrant (no remaining contracts)")
+            break
+
+        logger.info(
+            f"✅ Deletion detection completed for '{sheet_name}': "
+            f"{deleted_count} contracts deleted, {orgs_removed} organizations removed from search"
+        )
+
+        return {
+            "status": "completed",
+            "sheet_name": sheet_name,
+            "deleted_count": deleted_count,
+            "deleted_row_ids": sorted(deleted_row_ids),
+            "organizations_removed": orgs_removed
+        }
+
+    except Exception as e:
+        logger.error(f"Failed to detect deleted rows for '{sheet_name}': {e}", exc_info=True)
+        return {
+            "status": "error",
+            "sheet_name": sheet_name,
+            "error": str(e)
+        }
+
+
+async def handle_new_sheet(sheet_name: str) -> Dict[str, Any]:
+    """
+    Handle discovery of a new sheet not in configuration.
+
+    Automatically adds the sheet to config (enabled) and triggers indexing.
+
+    Args:
+        sheet_name: Name of the new sheet
+
+    Returns:
+        Dictionary with operation results
+    """
+    logger.info(f"🆕 Discovered new sheet: '{sheet_name}'")
+
+    try:
+        # Check if sheet already exists in config
+        if settings.get_sheet_config(sheet_name):
+            logger.info(f"Sheet '{sheet_name}' already in config")
+            return {
+                "status": "exists",
+                "sheet_name": sheet_name,
+                "message": "Sheet already in configuration"
+            }
+
+        # Add new sheet to config with universal type
+        settings.GOOGLE_SHEETS_CONFIG[sheet_name] = {
+            "sheet_type": "universal",
+            "enabled": True
+        }
+
+        # Save settings to persist
+        settings._save_sheet_settings()
+
+        logger.info(f"✅ Added new sheet '{sheet_name}' to configuration (enabled, universal type)")
+
+        # Trigger indexing of the new sheet
+        from src.database.connection import get_session
+        from src.indexing.multi_sheet_indexer import MultiSheetIndexer
+
+        async for session in get_session():
+            indexer = MultiSheetIndexer(session)
+            result = await indexer.index_single_sheet(sheet_name)
+            break  # Only need one session
+
+        if result["status"] == "success":
+            logger.info(
+                f"✅ New sheet '{sheet_name}' indexed: {result['indexed_count']} records"
+            )
+            return {
+                "status": "success",
+                "sheet_name": sheet_name,
+                "indexed_count": result["indexed_count"],
+                "message": f"New sheet added and indexed"
+            }
+        else:
+            return {
+                "status": "partial",
+                "sheet_name": sheet_name,
+                "message": f"Sheet added but indexing failed: {result.get('error', 'Unknown')}"
+            }
+
+    except Exception as e:
+        logger.error(f"Failed to handle new sheet '{sheet_name}': {e}", exc_info=True)
+        return {
+            "status": "error",
+            "sheet_name": sheet_name,
+            "error": str(e)
+        }
+
+
+async def check_schema_changes(sheet_name: str) -> Dict[str, Any]:
+    """
+    Check if sheet schema (headers) has changed and trigger reindex if needed.
+
+    Compares current headers from Google Sheets with stored headers in database.
+    If different, triggers full reindex of that sheet.
+
+    Args:
+        sheet_name: Sheet name to check
+
+    Returns:
+        Dictionary with check results
+    """
+    import json
+
+    logger.info(f"🔍 Checking schema changes for sheet '{sheet_name}'")
+
+    try:
+        # Import dependencies at the start to avoid UnboundLocalError
+        from src.google_api.sheets import get_sheet_data
+        from src.database.connection import get_session
+        from src.database.repository import SheetMetadataRepository
+
+        # Get current headers from Google Sheets
+        sheet_data = await get_sheet_data(sheet_name=sheet_name)
+        if not sheet_data:
+            return {
+                "status": "error",
+                "sheet_name": sheet_name,
+                "message": "Could not fetch sheet data"
+            }
+
+        current_headers = sheet_data[0] if sheet_data else []
+
+        # Get stored headers from database
+        async for session in get_session():
+            metadata = await SheetMetadataRepository.get_metadata_by_name(session, sheet_name)
+            break  # Only need one session
+
+        if not metadata:
+            # No stored metadata - this is a new sheet
+            logger.info(f"No stored metadata for '{sheet_name}' - treating as new sheet")
+            return await handle_new_sheet(sheet_name)
+
+        # Parse stored headers
+        try:
+            stored_headers = json.loads(metadata.detected_headers) if metadata.detected_headers else []
+        except json.JSONDecodeError:
+            stored_headers = []
+
+        # Compare headers (ignore empty trailing columns)
+        current_clean = [h for h in current_headers if h and h.strip()]
+        stored_clean = [h for h in stored_headers if h and h.strip()]
+
+        if current_clean != stored_clean:
+            logger.warning(
+                f"⚠️ Schema change detected for '{sheet_name}'!\n"
+                f"   Stored: {stored_clean[:5]}{'...' if len(stored_clean) > 5 else ''}\n"
+                f"   Current: {current_clean[:5]}{'...' if len(current_clean) > 5 else ''}"
+            )
+
+            # Trigger full reindex of this sheet
+            from src.indexing.multi_sheet_indexer import MultiSheetIndexer
+
+            async for session in get_session():
+                indexer = MultiSheetIndexer(session)
+                result = await indexer.index_single_sheet(sheet_name)
+                break  # Only need one session
+
+            return {
+                "status": "schema_changed",
+                "sheet_name": sheet_name,
+                "reindex_result": result,
+                "old_columns": len(stored_clean),
+                "new_columns": len(current_clean)
+            }
+
+        logger.debug(f"Schema unchanged for '{sheet_name}'")
+        return {
+            "status": "unchanged",
+            "sheet_name": sheet_name,
+            "column_count": len(current_clean)
+        }
+
+    except Exception as e:
+        logger.error(f"Failed to check schema for '{sheet_name}': {e}", exc_info=True)
+        return {
+            "status": "error",
+            "sheet_name": sheet_name,
+            "error": str(e)
+        }
+
+
+async def handle_column_change(sheet_name: str, change_type: str) -> Dict[str, Any]:
+    """
+    Handle column addition or deletion in a sheet.
+
+    Triggers schema check and reindex if needed.
+
+    Args:
+        sheet_name: Sheet name
+        change_type: "column_added" or "column_deleted"
+
+    Returns:
+        Dictionary with operation results
+    """
+    logger.info(f"📊 Column change detected in '{sheet_name}': {change_type}")
+
+    # Schema check will handle the reindex
+    return await check_schema_changes(sheet_name)
+
+
+async def handle_sheet_deleted(sheet_name: str) -> Dict[str, Any]:
+    """
+    Handle sheet deletion from Google Sheets.
+
+    Removes all data associated with the sheet:
+    1. Deletes chunks from Qdrant vector database
+    2. Deletes contracts from SQLite database
+    3. Deletes sheet metadata from SQLite database
+
+    Args:
+        sheet_name: Name of the deleted sheet
+
+    Returns:
+        Dictionary with operation results
+    """
+    from src.database.connection import get_session
+    from src.database.repository import ContractRepository, SheetMetadataRepository
+    from src.vector_store.search import delete_chunks_by_sheet
+    from sqlalchemy import delete as sql_delete
+    from src.database.models import Contract
+
+    logger.info(f"🗑️ Handling sheet deletion: '{sheet_name}'")
+
+    try:
+        deleted_contracts = 0
+        deleted_chunks = False
+        deleted_metadata = False
+
+        # Step 1: Delete chunks from Qdrant
+        logger.info(f"Step 1/3: Deleting chunks from Qdrant for sheet '{sheet_name}'...")
+        chunks_result = await delete_chunks_by_sheet(sheet_name)
+        if chunks_result > 0:
+            deleted_chunks = True
+            logger.info(f"✅ Deleted chunks from Qdrant for sheet '{sheet_name}'")
+        else:
+            logger.warning(f"⚠️ No chunks found in Qdrant for sheet '{sheet_name}' (or deletion failed)")
+
+        async for session in get_session():
+            # Step 2: Delete contracts from SQLite
+            logger.info(f"Step 2/3: Deleting contracts from SQLite for sheet '{sheet_name}'...")
+            stmt = sql_delete(Contract).where(Contract.source_sheet_name == sheet_name)
+            result = await session.execute(stmt)
+            deleted_contracts = result.rowcount
+            await session.commit()
+
+            if deleted_contracts > 0:
+                logger.info(f"✅ Deleted {deleted_contracts} contracts from SQLite for sheet '{sheet_name}'")
+            else:
+                logger.warning(f"⚠️ No contracts found in SQLite for sheet '{sheet_name}'")
+
+            # Step 3: Delete sheet metadata
+            logger.info(f"Step 3/3: Deleting sheet metadata for '{sheet_name}'...")
+            deleted_metadata = await SheetMetadataRepository.delete_metadata(session, sheet_name)
+
+            if deleted_metadata:
+                logger.info(f"✅ Deleted metadata for sheet '{sheet_name}'")
+            else:
+                logger.warning(f"⚠️ No metadata found for sheet '{sheet_name}'")
+            break  # Only need one session
+
+        logger.info(
+            f"🗑️ Sheet deletion completed for '{sheet_name}': "
+            f"{deleted_contracts} contracts, chunks={'yes' if deleted_chunks else 'no'}, "
+            f"metadata={'yes' if deleted_metadata else 'no'}"
+        )
+
+        return {
+            "status": "completed",
+            "sheet_name": sheet_name,
+            "deleted_contracts": deleted_contracts,
+            "deleted_chunks": deleted_chunks,
+            "deleted_metadata": deleted_metadata
+        }
+
+    except Exception as e:
+        logger.error(f"Failed to handle sheet deletion for '{sheet_name}': {e}", exc_info=True)
+        return {
+            "status": "error",
+            "sheet_name": sheet_name,
             "error": str(e)
         }

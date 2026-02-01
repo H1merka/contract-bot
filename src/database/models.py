@@ -131,6 +131,12 @@ class Contract(Base):
     project: Mapped[str | None] = mapped_column(String(200))
     deadline_extension: Mapped[str | None] = mapped_column(String(200))
 
+    # Additional fields for universal processor (reference tables, etc.)
+    email: Mapped[str | None] = mapped_column(String(500), comment="Email from reference tables")
+    legal_entity: Mapped[str | None] = mapped_column(String(500), comment="Legal entity name")
+    contact: Mapped[str | None] = mapped_column(String(500), comment="Contact person/phone")
+    searchable_text: Mapped[str | None] = mapped_column(Text, comment="Full searchable text for RAG")
+
     # Processing status
     full_text_extracted: Mapped[bool] = mapped_column(Boolean, default=False)
     full_text: Mapped[str | None] = mapped_column(Text, comment="Cached text from Google Doc")

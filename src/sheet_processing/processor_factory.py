@@ -2,6 +2,7 @@
 Processor Factory - Creates appropriate sheet processors
 
 Factory pattern for creating sheet processors based on sheet type.
+Now uses UniversalProcessor as default for maximum compatibility.
 """
 
 import logging
@@ -11,6 +12,7 @@ from .base_processor import BaseSheetProcessor
 from .standard_processor import StandardContractProcessor
 from .nda_processor import NDAProcessor
 from .custom_processor import CustomProcessor
+from .universal_processor import UniversalProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -19,19 +21,22 @@ class ProcessorFactory:
     """
     Factory for creating sheet processors.
 
-    Returns appropriate processor instance based on sheet type.
+    Uses UniversalProcessor as default for maximum compatibility
+    with arbitrary sheet structures.
     """
 
     # Map of sheet types to processor classes
+    # UniversalProcessor is used for most types now
     PROCESSOR_MAP = {
-        "standard_contract": StandardContractProcessor,
-        "nda": NDAProcessor,
-        "internal_contract": StandardContractProcessor,  # Same structure as standard
-        "service_notes": CustomProcessor,  # Use custom for service notes
-        "supplier_contract": StandardContractProcessor,  # Similar to standard
-        "client_specific": CustomProcessor,  # Client-specific sheets vary
-        "custom": CustomProcessor,
-        "reference": CustomProcessor,  # Reference sheets
+        "standard_contract": UniversalProcessor,  # Universal handles all structures
+        "nda": UniversalProcessor,
+        "internal_contract": UniversalProcessor,
+        "service_notes": UniversalProcessor,
+        "supplier_contract": UniversalProcessor,
+        "client_specific": UniversalProcessor,
+        "custom": UniversalProcessor,
+        "reference": UniversalProcessor,
+        "universal": UniversalProcessor,
     }
 
     def get_processor(
@@ -49,10 +54,10 @@ class ProcessorFactory:
         Returns:
             Appropriate BaseSheetProcessor instance
         """
-        # Get processor class from map, default to CustomProcessor
+        # Get processor class from map, default to UniversalProcessor
         processor_class = self.PROCESSOR_MAP.get(
             sheet_type,
-            CustomProcessor
+            UniversalProcessor
         )
 
         # Create and return processor instance

@@ -129,23 +129,31 @@ class GeminiRateLimiter:
                 last_exception = e
                 error_str = str(e).lower()
 
-                # Check if it's a rate limit error
-                is_rate_limit = any([
+                # Check if it's a retryable error (rate limit OR server unavailable)
+                is_retryable = any([
+                    # Rate limit errors
                     '429' in error_str,
                     'rate limit' in error_str,
                     'quota' in error_str,
-                    'too many requests' in error_str
+                    'too many requests' in error_str,
+                    # Server errors (temporary unavailability)
+                    '503' in error_str,
+                    '504' in error_str,
+                    'unavailable' in error_str,
+                    'overloaded' in error_str,
+                    'gateway' in error_str,
+                    'service_unavailable' in error_str,
                 ])
 
-                if is_rate_limit:
+                if is_retryable:
                     delay = self._calculate_delay(attempt)
                     logger.warning(
-                        f"Rate limit hit (attempt {attempt + 1}/{self.max_retries}), "
-                        f"retrying in {delay:.2f}s: {e}"
+                        f"Retryable error (attempt {attempt + 1}/{self.max_retries}), "
+                        f"waiting {delay:.2f}s before retry: {str(e)[:200]}"
                     )
                     await asyncio.sleep(delay)
                 else:
-                    # Not a rate limit error, re-raise immediately
+                    # Not a retryable error, re-raise immediately
                     raise
 
         # Max retries exceeded
@@ -181,14 +189,17 @@ def get_llm_limiter() -> GeminiRateLimiter:
     Get rate limiter for Gemini LLM API (flash-lite).
 
     Limits: 1000 requests/minute
+
+    Note: Increased max_retries and max_delay to handle 503/504 errors
+    when Gemini API is temporarily overloaded.
     """
     global _llm_limiter
     if _llm_limiter is None:
         _llm_limiter = GeminiRateLimiter(
             requests_per_minute=950,  # Slightly below limit for safety
-            max_retries=5,
-            base_delay=2.0,
-            max_delay=60.0
+            max_retries=10,  # Increased for server errors
+            base_delay=3.0,  # Slightly longer base delay
+            max_delay=120.0  # Up to 2 minutes between retries
         )
     return _llm_limiter
 

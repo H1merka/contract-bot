@@ -4,6 +4,73 @@ All notable changes to the Contract RAG Telegram Bot.
 
 ---
 
+## [2.1.0] - Universal Parser & Auto-Discovery - 2026-01-29
+
+### 🎉 New Features
+
+#### Universal Processor
+- **NEW:** `UniversalProcessor` for parsing ANY sheet structure automatically
+- **NEW:** No predefined columns required - all data indexed for RAG
+- **NEW:** Extended field aliases in `FieldMapper` (email, amount, status, etc.)
+- **NEW:** `searchable_text` field for full content indexing
+- **NEW:** `raw_data_json` preserves original data structure
+
+#### Auto-Discovery System
+- **NEW:** Automatic detection of new sheets added to workbook
+- **NEW:** `handle_new_sheet()` function for auto-registration
+- **NEW:** Schema change detection when columns are added/removed
+- **NEW:** `check_schema_changes()` for header comparison and auto-reindex
+
+#### Enhanced Webhooks
+- **NEW:** Support for `sheet_added` events
+- **NEW:** Support for `column_added` / `column_deleted` events
+- **NEW:** `force_full_reindex` webhook trigger
+- **NEW:** Improved Apps Script (`scripts/apps_script.gs`) with full event support
+
+#### Reference Table Support
+- **NEW:** Sheets without organization column now supported
+- **NEW:** Auto-creation of "[Справочник] SheetName" organizations
+- **NEW:** Reference data (emails, legal entities) accessible via RAG
+
+### 🔧 Technical Changes
+
+#### New Modules
+- **NEW:** `src/sheet_processing/universal_processor.py` - Universal parser for any structure
+- **NEW:** `scripts/apps_script.gs` - Complete Apps Script for webhooks
+
+#### Updated Modules
+- **UPDATED:** `src/schema_registry/field_mapper.py` - Extended FIELD_ALIASES
+- **UPDATED:** `src/sheet_processing/processor_factory.py` - UniversalProcessor as default
+- **UPDATED:** `src/indexing/incremental.py` - Uses UniversalProcessor, new functions
+- **UPDATED:** `src/indexing/multi_sheet_indexer.py` - Reference table handling
+- **UPDATED:** `src/webhooks/handlers.py` - New event types support
+- **UPDATED:** `src/config.py` - Simplified config, removed priority
+- **UPDATED:** `src/database/models.py` - New fields (email, legal_entity, contact, searchable_text)
+
+#### Removed
+- **REMOVED:** `/sheet_stats` command
+- **REMOVED:** `/debug` command
+- **REMOVED:** `/debug_org` command
+- **REMOVED:** `priority` field from sheet configuration
+- **REMOVED:** `get_sheets_by_priority()` method
+
+### 📊 Configuration Changes
+
+All sheets now use `sheet_type: "universal"` and are enabled by default:
+- 22 sheets configured
+- No priority - all sheets equally important
+- All use UniversalProcessor
+
+### 🗃️ Database Changes
+
+New columns added to `contracts` table:
+- `email` - Email from reference tables
+- `legal_entity` - Legal entity name
+- `contact` - Contact person/phone
+- `searchable_text` - Full text for RAG search
+
+---
+
 ## [2.0.1] - Runtime Administrator System - 2026-01-28
 
 ### 🎉 New Features

@@ -101,6 +101,7 @@ def format_organization_list(organizations: List[dict], max_items: int = 5) -> s
                       - organization_id: int
                       - canonical_name: str
                       - score: float (optional)
+                      - sheets: List[dict] (optional) - list of {"sheet_name": str, "count": int}
         max_items: Maximum number of organizations to include (default: 5)
 
     Returns:
@@ -112,9 +113,11 @@ def format_organization_list(organizations: List[dict], max_items: int = 5) -> s
         1️⃣ Общество с ограниченной ответственностью
            Ломбард «Голд Кредо»
            📊 Релевантность: 0.85
+           📋 Contract Registry 2024 (3), Internal Registry 2024 (1)
 
         2️⃣ ООО "Рога и Копыта"
            📊 Релевантность: 0.75
+           📋 Contract Registry 2025 (2)
 
         Введите номер (1-2) или 0 для отмены:
     """
@@ -130,14 +133,21 @@ def format_organization_list(organizations: List[dict], max_items: int = 5) -> s
     for idx, org in enumerate(organizations[:max_items]):
         name = org["canonical_name"]
         score = org.get("score", 0.0)
+        sheets = org.get("sheets", [])
 
         # Format organization name with proper line wrapping
         formatted_name = format_multiline_text(name, max_line_length=50)
 
         # Build organization entry
         emoji = number_emojis[idx] if idx < len(number_emojis) else f"{idx + 1}."
-        org_text = f"{emoji} {formatted_name}\n   📊 Релевантность: {score:.2f}\n"
+        org_text = f"{emoji} {formatted_name}\n   📊 Релевантность: {score:.2f}"
 
+        # Add sheets information if available
+        if sheets:
+            sheets_str = ", ".join([f"{s['sheet_name']} ({s['count']})" for s in sheets])
+            org_text += f"\n   📋 {sheets_str}"
+
+        org_text += "\n"
         lines.append(org_text)
 
     # Add instruction

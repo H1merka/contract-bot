@@ -1,8 +1,11 @@
 """
-Qdrant Embedded Client
+Qdrant Client
 
-IMPORTANT: Qdrant runs in EMBEDDED MODE - no separate server required.
-The database runs within the Python process and stores data locally.
+Supports two modes:
+- EMBEDDED: Runs within the Python process, no external server needed.
+- SERVER: Connects to external Qdrant server (Docker or standalone).
+
+Mode is controlled by QDRANT_MODE environment variable.
 """
 
 import logging
@@ -28,27 +31,33 @@ _client: Optional[QdrantClient] = None
 
 def get_qdrant_client() -> QdrantClient:
     """
-    Get Qdrant client in EMBEDDED MODE.
+    Get Qdrant client in EMBEDDED or SERVER mode based on settings.
 
-    Data is stored locally in QDRANT_STORAGE_PATH directory.
-    No separate server process or Docker container required.
-    The database runs within the same Python process.
+    EMBEDDED mode: Data is stored locally, runs within the Python process.
+    SERVER mode: Connects to external Qdrant server (Docker or standalone).
 
     Returns:
-        QdrantClient instance configured for embedded mode
+        QdrantClient instance configured for the selected mode
     """
     global _client
 
     if _client is None:
-        # Ensure storage directory exists
-        storage_path = settings.get_qdrant_storage_path()
-        storage_path.mkdir(parents=True, exist_ok=True)
-
-        # Initialize embedded client
-        # The path parameter makes Qdrant run embedded instead of connecting to server
-        _client = QdrantClient(path=str(storage_path))
-
-        logger.info(f"Qdrant embedded client initialized (storage: {storage_path})")
+        if settings.QDRANT_MODE == "server":
+            # Server mode: connect to external Qdrant (Docker or standalone)
+            _client = QdrantClient(
+                host=settings.QDRANT_HOST,
+                port=settings.QDRANT_PORT
+            )
+            logger.info(
+                f"Qdrant client connected to server at "
+                f"{settings.QDRANT_HOST}:{settings.QDRANT_PORT}"
+            )
+        else:
+            # Embedded mode: run Qdrant in-process with local storage
+            storage_path = settings.get_qdrant_storage_path()
+            storage_path.mkdir(parents=True, exist_ok=True)
+            _client = QdrantClient(path=str(storage_path))
+            logger.info(f"Qdrant embedded client initialized (storage: {storage_path})")
 
     return _client
 
@@ -139,7 +148,7 @@ def get_collection_info(collection_name: str) -> dict:
         info = client.get_collection(collection_name)
         return {
             "name": collection_name,
-            "vectors_count": info.vectors_count,
+            "vectors_count": info.indexed_vectors_count,
             "points_count": info.points_count,
             "status": info.status,
             "vector_size": info.config.params.vectors.size,

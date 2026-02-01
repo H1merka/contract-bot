@@ -622,6 +622,91 @@ class ContractRepository:
         result = await session.execute(query)
         return list(result.all())
 
+    @staticmethod
+    async def get_sheets_for_organization(
+        session: AsyncSession,
+        organization_id: int
+    ) -> List[dict]:
+        """
+        Get all sheets where organization has contracts.
+
+        Args:
+            session: Database session
+            organization_id: Organization ID
+
+        Returns:
+            List of dicts: [{"sheet_name": "...", "count": N}, ...]
+            Sorted by count descending.
+        """
+        query = (
+            select(
+                Contract.source_sheet_name,
+                func.count(Contract.id).label('count')
+            )
+            .where(
+                Contract.organization_id == organization_id,
+                or_(
+                    Contract.is_deleted == False,
+                    Contract.is_deleted.is_(None)
+                ),
+                Contract.source_sheet_name.isnot(None)
+            )
+            .group_by(Contract.source_sheet_name)
+            .order_by(func.count(Contract.id).desc())
+        )
+
+        result = await session.execute(query)
+        return [
+            {"sheet_name": row.source_sheet_name, "count": row.count}
+            for row in result.all()
+        ]
+
+    @staticmethod
+    async def get_contracts_by_sheet(
+        session: AsyncSession,
+        sheet_name: str
+    ) -> List[Contract]:
+        """
+        Get all contracts for a specific sheet.
+
+        Args:
+            session: Database session
+            sheet_name: Sheet name
+
+        Returns:
+            List of Contract objects
+        """
+        query = select(Contract).where(
+            Contract.source_sheet_name == sheet_name
+        )
+        result = await session.execute(query)
+        return list(result.scalars().all())
+
+    @staticmethod
+    async def count_active_contracts_by_org(
+        session: AsyncSession,
+        organization_id: int
+    ) -> int:
+        """
+        Count active (non-deleted) contracts for an organization.
+
+        Args:
+            session: Database session
+            organization_id: Organization ID
+
+        Returns:
+            Count of active contracts
+        """
+        query = select(func.count(Contract.id)).where(
+            Contract.organization_id == organization_id,
+            or_(
+                Contract.is_deleted == False,
+                Contract.is_deleted.is_(None)
+            )
+        )
+        result = await session.execute(query)
+        return result.scalar() or 0
+
 
 class IndexingLogRepository:
     """Repository for IndexingLog operations."""

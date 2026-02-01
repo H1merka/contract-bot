@@ -48,9 +48,9 @@ async def cmd_reindex(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if result["status"] == "completed":
             await status_msg.edit_text(
                 f"Индексация завершена!\n\n"
-                f"Обработано договоров: {result['processed_contracts']}/{result['total_contracts']}\n"
-                f"Ошибок: {result['errors']}\n"
-                f"Время: {result['duration_seconds']:.1f} сек"
+                f"Обработано договоров: {result.get('processed_contracts', 0)}/{result.get('total_contracts', 0)}\n"
+                f"Ошибок: {result.get('errors', 0)}\n"
+                f"Время: {result.get('duration_seconds', 0):.1f} сек"
             )
         else:
             await status_msg.edit_text(

@@ -22,6 +22,9 @@ Production-ready Telegram bot for querying contract information using Retrieval-
 - **🆕 Prompt Optimization ("Matryoshka")**: 50-65% token savings through intent-based multi-stage prompting
 - **🆕 Multi-Sheet Support**: Index 22+ Google Sheets simultaneously with dynamic schema detection
 - **🆕 Runtime Administrator System**: Self-service admin onboarding via `/make_me_admin` command
+- **🆕 Universal Processor**: Parse ANY sheet structure automatically without predefined schemas
+- **🆕 Auto-Discovery**: Automatically detect and index new sheets added to the workbook
+- **🆕 Schema Change Detection**: Auto-reindex when columns are added/removed
 
 ## Architecture
 
@@ -31,11 +34,12 @@ Production-ready Telegram bot for querying contract information using Retrieval-
 |-----------|------------|
 | Telegram Bot | python-telegram-bot (v20+, async) |
 | RAG Framework | LangChain |
-| Vector Database | **Qdrant (embedded mode)** |
+| Vector Database | **Qdrant (embedded or server mode)** |
 | Relational DB | SQLite + aiosqlite |
 | LLM | gemini-2.5-flash-lite |
 | Embeddings | gemini-embedding-001 (3072 dims) |
 | Data Sources | Google Sheets API + Google Docs API |
+| Webhook Server | aiohttp (port 8080) |
 
 ### Key Features
 
@@ -135,15 +139,12 @@ Admin users (configured in `ADMIN_USER_IDS` or via runtime):
 - `/make_me_admin` - Grant yourself administrator privileges (self-service)
 - `/reindex` - Reindex all enabled contracts from Google Sheets
 - `/reset` - **⚠️ DANGER**: Delete all data and reset database
-- `/debug` - Show Qdrant client debug info and collections status
-- `/debug_org <name>` - Diagnose organization indexing issues
 
 **Multi-Sheet Management:**
 - `/list_sheets` - Show all available sheets with status
 - `/enable_sheet <name>` - Enable sheet for indexing
 - `/disable_sheet <name>` - Disable sheet from indexing
 - `/sheet_info <name>` - Detailed information about specific sheet
-- `/sheet_stats` - Statistics across all configured sheets
 
 ### Example Conversation
 
@@ -209,6 +210,7 @@ project-agent/
 │   │   ├── standard_processor.py # Standard contract sheets
 │   │   ├── nda_processor.py      # NDA sheets
 │   │   ├── custom_processor.py   # Unknown/custom structures
+│   │   ├── universal_processor.py # 🆕 ANY structure (default)
 │   │   └── processor_factory.py  # Factory pattern
 │   │
 │   ├── google_api/          # Google APIs integration
@@ -246,6 +248,11 @@ project-agent/
 │   ├── API.md               # API documentation
 │   ├── MIGRATION_SOFT_DELETE.md # Soft delete migration
 │   └── CHANGELOG_INDEXING_FIX.md # Indexing fixes changelog
+│
+├── scripts/                 # Utility scripts
+│   ├── apps_script.gs      # 🆕 Google Apps Script for webhooks
+│   ├── backup_database.py  # Database backup
+│   └── migrate_to_multi_sheet.py # Migration script
 │
 ├── deployment/              # Deployment configurations
 │   └── contract-rag-bot.service # systemd service file
@@ -288,16 +295,19 @@ Key settings:
 
 ### Google Sheets Format
 
-Expected columns:
-1. Тип документа (Document Type)
-2. Организация (Organization) **\*required\***
-3. Номер договора (Contract Number) - auto-generated if empty as `AUTO_ROW_{row_id}`
-4. Дата договора (Contract Date)
-5. Номер основного договора (Parent Contract)
-6. Ссылка на документ (Document URL) - supports Google Docs and PDF files
-7. ...and more (see `src/google_api/sheets.py`)
+**Universal Parser**: The system now supports **ANY** sheet structure automatically. No predefined columns required.
 
-**Note**: Only **Organization** is mandatory. If Contract Number is empty, the system will auto-generate an identifier. Contracts without Document URL will use metadata-only chunks for RAG.
+Common recognized columns (auto-detected):
+- Организация / Клиент / Контрагент / Юр. лицо → `organization_name`
+- Номер / № / Номер договора → `contract_number`
+- Дата / Дата договора → `contract_date`
+- Ссылка / Скан / Исходный файл → `document_link`
+- Почта / Email → `email`
+- ...and many more (see `src/schema_registry/field_mapper.py`)
+
+**Reference tables** (without organization): For sheets like "Email Contacts" or "Projects & Legal Entities", the system creates a "[Справочник] SheetName" organization and indexes all data for RAG access.
+
+**New sheets**: Automatically discovered and indexed when added to the workbook (requires Apps Script setup).
 
 ## API Rate Limits
 
@@ -462,9 +472,20 @@ For issues or questions, contact the development team.
 
 ---
 
-**Version**: 2.0.1
-**Last Updated**: 2026-01-28
+**Version**: 2.1.0
+**Last Updated**: 2026-01-29
 **Python**: 3.12+
+
+## What's New in v2.1.0 (Universal Parser)
+
+- ✅ **Universal Processor** - Parse ANY sheet structure without predefined schemas
+- ✅ **Auto-Discovery** - Automatically detect and index new sheets added to the workbook
+- ✅ **Schema Change Detection** - Auto-reindex when columns are added/removed
+- ✅ **Reference Table Support** - Index sheets without organization column (emails, legal entities)
+- ✅ **Enhanced Field Mapping** - Extended aliases for better column recognition
+- ✅ **Improved Apps Script** - Full webhook support for all change types (rows, columns, sheets)
+- ✅ **Simplified Configuration** - Removed priority, all sheets use universal processor
+- ✅ **Searchable Text** - All data indexed for RAG regardless of structure
 
 ## What's New in v2.0.1
 
@@ -476,13 +497,12 @@ For issues or questions, contact the development team.
 
 ## What's New in v2.0.0 (Multi-Sheet Support)
 
-- ✅ **Multi-Sheet Indexing** - Support for 22+ Google Sheets simultaneously (from 1 to 22)
+- ✅ **Multi-Sheet Indexing** - Support for 22+ Google Sheets simultaneously
 - ✅ **Dynamic Schema Detection** - Auto-detect sheet structures (standard contracts, NDA, custom formats)
-- ✅ **Sheet Management Commands** - `/list_sheets`, `/enable_sheet`, `/disable_sheet`, `/sheet_info`, `/sheet_stats`
+- ✅ **Sheet Management Commands** - `/list_sheets`, `/enable_sheet`, `/disable_sheet`, `/sheet_info`
 - ✅ **Schema Registry System** - Persistent schema storage with auto-detection and field mapping
 - ✅ **Dynamic Sheet Processors** - Factory pattern for processing different sheet types
 - ✅ **Source Attribution** - Search results show which sheet each contract came from
-- ✅ **Per-Sheet Configuration** - Enable/disable, priority levels, incremental indexing per sheet
 - ✅ **Scalability** - Increased capacity from 228 → 3,550+ contracts (14.5x)
 - ✅ **Sequential Processing** - Memory-safe processing (one sheet at a time, constant ~200MB)
 

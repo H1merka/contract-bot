@@ -55,24 +55,20 @@ async def cmd_list_sheets(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 disabled_sheets.append((sheet_name, config))
 
-        # Build message
-        message_lines = ["📋 **КОНФИГУРАЦИЯ GOOGLE SHEETS**\n"]
+        # Build message (без Markdown разметки для избежания ошибок парсинга)
+        message_lines = ["📋 КОНФИГУРАЦИЯ GOOGLE SHEETS\n"]
 
         # Enabled sheets
         if enabled_sheets:
-            message_lines.append(f"✅ **Включено ({len(enabled_sheets)}):**\n")
+            message_lines.append(f"✅ Включено ({len(enabled_sheets)}):\n")
             for sheet_name, config in enabled_sheets:
-                sheet_type = config.get("sheet_type", "unknown")
-                priority = config.get("priority", "?")
-                message_lines.append(
-                    f"  • {sheet_name}\n"
-                    f"    Тип: {sheet_type}, Приоритет: {priority}"
-                )
+                sheet_type = config.get("sheet_type", "universal")
+                message_lines.append(f"  • {sheet_name} ({sheet_type})")
             message_lines.append("")
 
         # Disabled sheets
         if disabled_sheets:
-            message_lines.append(f"⚪ **Отключено ({len(disabled_sheets)}):**\n")
+            message_lines.append(f"⚪ Отключено ({len(disabled_sheets)}):\n")
             for sheet_name, config in disabled_sheets[:10]:  # Show max 10
                 sheet_type = config.get("sheet_type", "unknown")
                 message_lines.append(f"  • {sheet_name} (тип: {sheet_type})")
@@ -85,10 +81,7 @@ async def cmd_list_sheets(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"💡 Используйте /disable_sheet \"Название\" для отключения реестра"
         )
 
-        await update.message.reply_text(
-            "\n".join(message_lines),
-            parse_mode="Markdown"
-        )
+        await update.message.reply_text("\n".join(message_lines))
 
     except Exception as e:
         logger.error(f"Error in cmd_list_sheets: {e}")
@@ -231,10 +224,10 @@ async def cmd_sheet_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
         disabled_count = len(all_sheets) - enabled_count
 
         message_lines = [
-            "📊 **СТАТИСТИКА РЕЕСТРОВ**\n",
-            f"**Всего реестров:** {len(all_sheets)}",
-            f"**Включено:** {enabled_count}",
-            f"**Отключено:** {disabled_count}\n",
+            "📊 СТАТИСТИКА РЕЕСТРОВ\n",
+            f"Всего реестров: {len(all_sheets)}",
+            f"Включено: {enabled_count}",
+            f"Отключено: {disabled_count}\n",
         ]
 
         # Group by type
@@ -243,7 +236,7 @@ async def cmd_sheet_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
             sheet_type = config.get("sheet_type", "unknown")
             type_counts[sheet_type] = type_counts.get(sheet_type, 0) + 1
 
-        message_lines.append("**По типам:**")
+        message_lines.append("По типам:")
         for sheet_type, count in sorted(type_counts.items()):
             message_lines.append(f"  • {sheet_type}: {count}")
 
@@ -252,10 +245,7 @@ async def cmd_sheet_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"💡 Используйте /sheet_info \"Название\" для подробной информации"
         )
 
-        await update.message.reply_text(
-            "\n".join(message_lines),
-            parse_mode="Markdown"
-        )
+        await update.message.reply_text("\n".join(message_lines))
 
     except Exception as e:
         logger.error(f"Error in cmd_sheet_stats: {e}")
@@ -297,16 +287,12 @@ async def cmd_sheet_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Build info message
         status = "✅ Включен" if sheet_config.get("enabled") else "⚪ Отключен"
         sheet_type = sheet_config.get("sheet_type", "unknown")
-        priority = sheet_config.get("priority", "?")
-        incremental = "✅ Да" if sheet_config.get("incremental_indexing") else "❌ Нет"
 
         message_lines = [
-            f"📄 **ИНФОРМАЦИЯ О РЕЕСТРЕ**\n",
-            f"**Название:** {sheet_name}",
-            f"**Статус:** {status}",
-            f"**Тип:** {sheet_type}",
-            f"**Приоритет:** {priority}",
-            f"**Инкрементальная индексация:** {incremental}\n",
+            f"📄 ИНФОРМАЦИЯ О РЕЕСТРЕ\n",
+            f"Название: {sheet_name}",
+            f"Статус: {status}",
+            f"Тип: {sheet_type}\n",
         ]
 
         # Add metadata if available (placeholder)
@@ -315,11 +301,89 @@ async def cmd_sheet_info(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"💡 Используйте /reindex для переиндексации"
         )
 
-        await update.message.reply_text(
-            "\n".join(message_lines),
-            parse_mode="Markdown"
-        )
+        await update.message.reply_text("\n".join(message_lines))
 
     except Exception as e:
         logger.error(f"Error in cmd_sheet_info: {e}")
+        await update.message.reply_text(f"❌ Ошибка: {str(e)}")
+
+
+async def cmd_reindex_sheet(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Reindex a specific sheet.
+
+    Usage: /reindex_sheet "Sheet Name"
+    """
+    user_id = update.effective_user.id
+
+    if not settings.is_admin(user_id):
+        await update.message.reply_text("❌ Эта команда доступна только администраторам.")
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            "⚠️ Пожалуйста, укажите название реестра.\n"
+            "Использование: /reindex_sheet \"Название реестра\"\n\n"
+            "Пример: /reindex_sheet Client C"
+        )
+        return
+
+    sheet_name = " ".join(context.args).strip('"')
+
+    # Check if sheet exists in config
+    sheet_config = settings.get_sheet_config(sheet_name)
+
+    if not sheet_config:
+        await update.message.reply_text(
+            f"❌ Реестр '{sheet_name}' не найден в конфигурации.\n"
+            f"Используйте /list_sheets для просмотра доступных реестров."
+        )
+        return
+
+    if not sheet_config.get("enabled"):
+        await update.message.reply_text(
+            f"⚠️ Реестр '{sheet_name}' отключен.\n"
+            f"Сначала включите его: /enable_sheet \"{sheet_name}\""
+        )
+        return
+
+    try:
+        # Send starting message
+        status_message = await update.message.reply_text(
+            f"🔄 Запуск индексации реестра '{sheet_name}'...\n"
+            f"Это может занять некоторое время."
+        )
+
+        # Import and run indexer
+        from datetime import datetime
+        from src.database.connection import get_session
+        from src.indexing.multi_sheet_indexer import MultiSheetIndexer
+
+        start_time = datetime.now()
+
+        async for session in get_session():
+            indexer = MultiSheetIndexer(session)
+            result = await indexer.index_single_sheet(sheet_name)
+            break
+
+        duration = (datetime.now() - start_time).total_seconds()
+
+        # Format result message
+        if result.get("status") == "success":
+            indexed_count = result.get("indexed_count", 0)
+            await status_message.edit_text(
+                f"✅ Индексация реестра '{sheet_name}' завершена!\n\n"
+                f"📊 Проиндексировано: {indexed_count} записей\n"
+                f"⏱ Время: {duration:.1f} сек"
+            )
+        else:
+            error = result.get("error", "Неизвестная ошибка")
+            await status_message.edit_text(
+                f"❌ Ошибка индексации реестра '{sheet_name}':\n{error}"
+            )
+
+        logger.info(f"Reindex sheet '{sheet_name}' completed: {result}")
+
+    except Exception as e:
+        logger.error(f"Error in cmd_reindex_sheet: {e}", exc_info=True)
         await update.message.reply_text(f"❌ Ошибка: {str(e)}")

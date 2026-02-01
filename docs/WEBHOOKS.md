@@ -23,6 +23,9 @@ Webhook сервер автоматически переиндексирует �
 ✅ Debouncing для группировки изменений
 ✅ Soft delete для удаленных строк
 ✅ Аутентификация с Bearer token
+✅ **🆕 Авто-обнаружение новых листов**
+✅ **🆕 Обнаружение изменений структуры (столбцы)**
+✅ **🆕 Универсальный парсер для любой структуры**
 
 ## Архитектура
 
@@ -103,21 +106,23 @@ curl http://localhost:8080/webhook/status
 
 1. Откройте Google Sheets
 2. Расширения → Apps Script
-3. Вставьте код (см. ниже)
-4. Сохраните проект
-5. Создайте триггер: Триггеры → Добавить триггер
-   - Функция: `onSpreadsheetEdit`
-   - Тип события: При изменении
-   - Из таблицы
+3. Вставьте код из `scripts/apps_script.gs`
+4. Обновите константы `WEBHOOK_URL` и `WEBHOOK_SECRET`
+5. Запустите функцию `setupTriggers()` один раз
+6. Разрешите доступ при запросе
 
-### Код для Google Sheets
+### Новый скрипт (v2.1.0)
 
-**⚠️ ВАЖНО:** Для автоматического обнаружения удалений используйте **Smart Apps Script V2**:
-- Файл: `google_apps_script_smart_v2_fixed.js` в корневой директории проекта
-- Документация: `WEBHOOK_DELETION_FIX.md`
-- Включает snapshot-трекинг для обнаружения добавлений/изменений/удалений
+**Файл:** `scripts/apps_script.gs`
 
-**Базовый вариант (только для справки):**
+**Возможности:**
+- ✅ Отслеживание редактирования ячеек (onEditTrigger)
+- ✅ Структурные изменения: строки, столбцы, листы (onChangeTrigger)
+- ✅ Меню "RAG Bot" для ручных операций
+- ✅ Дебаунсинг на стороне клиента
+- ✅ Функция trackDeletion() для точного трекинга удалений
+
+### Базовый вариант (только для справки):
 
 ```javascript
 /**
@@ -266,28 +271,87 @@ function onDocumentEdit(e) {
 
 ## Типы событий
 
-### spreadsheet_update
+### spreadsheet_update (row_edit)
 
-Изменение Google Sheets (добавление, обновление, удаление строк):
+Изменение Google Sheets (добавление, обновление строк):
 
 ```json
 {
   "event_type": "spreadsheet_update",
   "resource_id": "1a2b3c...",
-  "operation": "UPDATE",
   "metadata": {
     "sheet_name": "Contract Registry 2025",
-    "range": "A5:K10",
-    "row": 5,
-    "num_rows": 6
+    "edited_range": "A5:K10",
+    "change_type": "row_edit"
   }
 }
 ```
 
 **Обработка:**
-- Инкрементальная индексация измененных строк
-- Если строк > INCREMENTAL_MAX_ROWS → full reindex
-- Удаленные строки помечаются как soft deleted
+- Инкрементальная индексация измененных строк с **UniversalProcessor**
+- Если строк > INCREMENTAL_MAX_ROWS → full reindex листа
+- Авто-обнаружение неизвестных листов
+
+### 🆕 sheet_added (новый лист)
+
+Добавление нового листа в книгу:
+
+```json
+{
+  "event_type": "spreadsheet_update",
+  "resource_id": "1a2b3c...",
+  "metadata": {
+    "sheet_name": "Новый реестр 2026",
+    "change_type": "sheet_added"
+  }
+}
+```
+
+**Обработка:**
+- Автоматическое добавление в конфигурацию (enabled: true)
+- Немедленная индексация нового листа
+- Использование UniversalProcessor для любой структуры
+
+### 🆕 column_added / column_deleted (изменение структуры)
+
+Добавление или удаление столбцов:
+
+```json
+{
+  "event_type": "spreadsheet_update",
+  "resource_id": "1a2b3c...",
+  "metadata": {
+    "sheet_name": "Contract Registry 2025",
+    "change_type": "column_added"
+  }
+}
+```
+
+**Обработка:**
+- Сравнение текущих заголовков с сохранёнными
+- Автоматическая переиндексация листа при изменении схемы
+- Обновление метаданных листа
+
+### row_deleted (удаление строк)
+
+Удаление строк из Google Sheets:
+
+```json
+{
+  "event_type": "spreadsheet_update",
+  "resource_id": "1a2b3c...",
+  "metadata": {
+    "sheet_name": "Contract Registry 2025",
+    "deleted_rows": [5, 6, 7],
+    "change_type": "row_deleted"
+  }
+}
+```
+
+**Обработка:**
+- Soft delete контрактов (is_deleted = true)
+- Исключение из результатов поиска
+- Физическое удаление при следующем full reindex
 
 ### document_update
 

@@ -1,8 +1,8 @@
 # Multi-Sheet System - Implementation Summary
 
-**Version:** 2.0.0
-**Date:** January 28, 2026
-**Status:** ✅ Complete - Ready for Migration
+**Version:** 2.1.0
+**Date:** January 29, 2026
+**Status:** ✅ Complete - Universal Parser Enabled
 
 ---
 
@@ -33,6 +33,7 @@ This implementation adds **complete multi-sheet support** to the Contract RAG Bo
 - `src/sheet_processing/standard_processor.py` - Standard contracts
 - `src/sheet_processing/nda_processor.py` - NDA sheets
 - `src/sheet_processing/custom_processor.py` - Custom structures
+- `src/sheet_processing/universal_processor.py` - **🆕 ANY structure (default)**
 - `src/sheet_processing/processor_factory.py` - Factory pattern
 
 #### ✅ Phase 4: Database Migration
@@ -65,8 +66,6 @@ This implementation adds **complete multi-sheet support** to the Contract RAG Bo
   - `/enable_sheet` - Enable a sheet
   - `/disable_sheet` - Disable a sheet
   - `/sheet_info` - Sheet details
-  - `/sheet_stats` - Statistics
-  - `/reindex_sheet` - Reindex specific sheet
 
 #### ✅ Phase 10: Documentation
 - `docs/MULTI_SHEET_MIGRATION.md` - Complete migration guide
@@ -92,9 +91,12 @@ This implementation adds **complete multi-sheet support** to the Contract RAG Bo
 - ✅ Per-sheet enable/disable
 - ✅ Source tracking in results
 - ✅ Incremental indexing per sheet
-- ✅ Priority-based search ranking
 - ✅ Error isolation (one sheet failure ≠ total failure)
 - ✅ Complete rollback capability
+- ✅ **🆕 Universal Processor** - ANY sheet structure supported
+- ✅ **🆕 Auto-discovery** - New sheets detected automatically
+- ✅ **🆕 Schema change detection** - Column changes trigger reindex
+- ✅ **🆕 Reference table support** - Sheets without organizations indexed
 
 ---
 
@@ -153,15 +155,17 @@ sudo systemctl restart contract-rag-bot
 
 ## ⚙️ Configuration
 
-### Default Enabled Sheets (8)
-- Contract Registry 2025, 2024, 2023, 2022
-- Internal Registry 2025, 2024, 2023, 2022
+### All Sheets Enabled by Default (22)
 
-### Available But Disabled (14)
-- Special types: NDA, Service Memos, Internal, Agency, Suppliers
+**v2.1.0 Change:** All sheets now use `UniversalProcessor` and are enabled by default.
+
+- Contract registries: Contract Registry 2025-2022, Internal Registry 2025-2022
+- Special types: NDA, Service Memos, Internal Contracts, Агентские, Supplier Contracts
 - Client-specific: Client A (2022-2024), Client B, Client C, Client D
-- Reference: Projects, Emails
-- Archive: 2019-2021
+- Reference: Projects & Legal Entities, Email Contacts
+- Archive: Archive 2019-2021
+
+**Note:** Priority removed - all sheets are equally important.
 
 ### How to Enable More Sheets
 

@@ -35,6 +35,37 @@ class MultiSheetIndexer:
     - Schema auto-detection and registration
     """
 
+    # Valid fields for Contract model (used to filter out unknown fields from universal processor)
+    VALID_CONTRACT_FIELDS = {
+        "document_type",
+        "contract_number",
+        "contract_date",
+        "parent_contract_number",
+        "service_type",
+        "status",
+        "carrier",
+        "amount",
+        "google_doc_url",
+        "validity_period",
+        "prolongation",
+        "folder_source",
+        "scan_url",
+        "signing_date",
+        "comments",
+        "project",
+        "deadline_extension",
+        "email",
+        "legal_entity",
+        "contact",
+        "searchable_text",
+        "full_text",
+        "spreadsheet_row_id",
+        "source_sheet_name",
+        "source_sheet_type",
+        "schema_version",
+        "raw_data_json",
+    }
+
     def __init__(self, session: AsyncSession):
         """
         Initialize multi-sheet indexer.
@@ -328,6 +359,9 @@ class MultiSheetIndexer:
         """
         Process rows and save contracts.
 
+        Handles both standard contracts (with organization_name) and
+        reference data (without organization_name - uses sheet name).
+
         Args:
             processor: Sheet processor instance
             rows: Data rows
@@ -356,7 +390,12 @@ class MultiSheetIndexer:
                 contract_data["schema_version"] = schema_version
 
                 # Get or create organization
-                org_name = contract_data.get("organization_name", "Unknown")
+                # For reference sheets (emails, legal entities), use sheet name as organization
+                org_name = contract_data.get("organization_name")
+                if not org_name or org_name.strip() == "":
+                    # Use sheet name as organization for reference tables
+                    org_name = f"[Справочник] {sheet_name}"
+
                 responsible_person = contract_data.get("responsible_person")
 
                 org = await OrganizationRepository.get_organization_by_name(
@@ -373,13 +412,15 @@ class MultiSheetIndexer:
                     )
                     logger.debug(f"Created new organization: {org_name}")
 
-                # Prepare contract data (remove fields that don't belong to Contract model)
+                # Prepare contract data (only include fields that exist in Contract model)
+                # Filter out:
                 # - organization_name: extracted separately for org lookup
                 # - responsible_person: belongs to Organization, not Contract
-                # - _is_auto_generated_number: internal flag from processor
+                # - _* fields: internal flags from processor
+                # - Any unknown fields from universal processor
                 contract_fields = {
                     k: v for k, v in contract_data.items()
-                    if k not in ("organization_name", "responsible_person", "_is_auto_generated_number")
+                    if k in self.VALID_CONTRACT_FIELDS
                 }
 
                 # Check if contract already exists (by number and organization)
@@ -622,6 +663,16 @@ class MultiSheetIndexer:
                     chunker = LegalDocumentChunker()
                     chunks = chunker.chunk_document(full_text, contract.contract_number)
                     logger.debug(f"Created {len(chunks)} chunks for {contract.contract_number}")
+                elif contract.searchable_text:
+                    # Use searchable_text from universal processor (for reference tables, etc.)
+                    chunks = [{
+                        "text": contract.searchable_text,
+                        "contract_number": contract.contract_number,
+                        "chunk_index": 0,
+                        "section_hint": "searchable_content",
+                        "is_searchable_text": True
+                    }]
+                    logger.debug(f"Created searchable_text chunk for {contract.contract_number}")
                 else:
                     # Create metadata-only chunk
                     from src.indexing.pipeline import create_metadata_chunk
@@ -640,6 +691,10 @@ class MultiSheetIndexer:
                             "parent_contract_number": contract.parent_contract_number,
                             "comments": contract.comments,
                             "project": contract.project,
+                            "responsible_person": org.responsible_person,
+                            "email": contract.email,
+                            "legal_entity": contract.legal_entity,
+                            "contact": contract.contact,
                         },
                         contract_id=contract.id,
                         organization_name=org.canonical_name
@@ -648,6 +703,9 @@ class MultiSheetIndexer:
                     logger.debug(f"Created metadata-only chunk for {contract.contract_number}")
 
                 if chunks:
+                    # Delete old chunks before re-indexing (prevents duplicates)
+                    await delete_chunks_by_contract(contract.id)
+
                     # Add metadata to chunks
                     for chunk in chunks:
                         chunk.update({
@@ -668,6 +726,13 @@ class MultiSheetIndexer:
                             "comments": contract.comments,
                             "project": contract.project,
                             "deadline_extension": contract.deadline_extension,
+                            "responsible_person": org.responsible_person,
+                            # New fields for universal processor
+                            "email": contract.email,
+                            "legal_entity": contract.legal_entity,
+                            "contact": contract.contact,
+                            "source_sheet_name": contract.source_sheet_name,
+                            "source_sheet_type": contract.source_sheet_type,
                         })
 
                     # Generate embeddings

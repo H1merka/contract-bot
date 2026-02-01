@@ -241,7 +241,12 @@ async def run_full_indexing(trigger: str = "manual") -> dict:
                     "contracts_indexed": contracts_indexed,
                     "indexed_sheets": multi_result['indexed_sheets'],
                     "failed_sheets": multi_result.get('failed_sheets', 0),
-                    "duration_seconds": duration
+                    "duration_seconds": duration,
+                    # Добавлены недостающие ключи для совместимости с admin.py
+                    "errors": multi_result.get('failed_sheets', 0),
+                    "total_chunks": multi_result.get('total_chunks', 0),
+                    "texts_extracted": multi_result.get('texts_extracted', 0),
+                    "organizations_indexed": multi_result.get('organizations_indexed', 0)
                 }
 
             # Step 1 (fallback): Single-sheet mode - Fetch contracts from Google Sheets
@@ -679,7 +684,10 @@ async def index_single_contract(contract_data: dict) -> dict:
                 comments=contract_data.get("comments"),
                 project=contract_data.get("project"),
                 deadline_extension=contract_data.get("deadline_extension"),
-                spreadsheet_row_id=contract_data.get("spreadsheet_row_id")
+                spreadsheet_row_id=contract_data.get("spreadsheet_row_id"),
+                source_sheet_name=contract_data.get("source_sheet_name"),
+                source_sheet_type=contract_data.get("source_sheet_type"),
+                schema_version=contract_data.get("schema_version")
             )
         else:
             # ✅ UPDATE: Update all contract fields and delete old chunks
@@ -709,6 +717,9 @@ async def index_single_contract(contract_data: dict) -> dict:
                 "project": contract_data.get("project"),
                 "deadline_extension": contract_data.get("deadline_extension"),
                 "spreadsheet_row_id": contract_data.get("spreadsheet_row_id"),
+                "source_sheet_name": contract_data.get("source_sheet_name"),
+                "source_sheet_type": contract_data.get("source_sheet_type"),
+                "schema_version": contract_data.get("schema_version"),
                 # ✅ FIX: Reset is_deleted flag when updating (row reuse case)
                 "is_deleted": False,
                 "deleted_at": None

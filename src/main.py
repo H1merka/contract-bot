@@ -11,7 +11,7 @@ import sys
 import warnings
 from pathlib import Path
 
-from telegram import Update
+from telegram import Update, BotCommand
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -44,12 +44,17 @@ async def post_init(application: Application) -> None:
     await init_database()
     logger.info("SQLite database initialized")
 
-    # Initialize Qdrant in EMBEDDED mode (no external server needed)
-    get_qdrant_client()  # Creates embedded client with local storage
+    # Initialize Qdrant client (embedded or server mode based on settings)
+    get_qdrant_client()
     await init_collections()
-    logger.info(
-        f"Qdrant initialized (embedded mode, storage: {settings.QDRANT_STORAGE_PATH})"
-    )
+    if settings.QDRANT_MODE == "server":
+        logger.info(
+            f"Qdrant initialized (server mode: {settings.QDRANT_HOST}:{settings.QDRANT_PORT})"
+        )
+    else:
+        logger.info(
+            f"Qdrant initialized (embedded mode, storage: {settings.QDRANT_STORAGE_PATH})"
+        )
 
     # Start webhook server if enabled
     if settings.ENABLE_WEBHOOKS:
@@ -58,6 +63,16 @@ async def post_init(application: Application) -> None:
         logger.info(f"Webhook server started on port {settings.WEBHOOK_PORT}")
     else:
         logger.info("Webhook server disabled (ENABLE_WEBHOOKS=false)")
+
+    # Set bot commands for Menu Button
+    commands = [
+        BotCommand("start", "Начать работу с ботом"),
+        BotCommand("org", "Выбрать организацию"),
+        BotCommand("help", "Справка по командам"),
+        BotCommand("cancel", "Отменить текущее действие"),
+    ]
+    await application.bot.set_my_commands(commands)
+    logger.info(f"Bot menu commands set: {len(commands)} commands")
 
     logger.info("All services initialized successfully")
 
@@ -203,8 +218,6 @@ def main():
     # Admin commands (outside conversation)
     application.add_handler(CommandHandler("reindex", admin.cmd_reindex))
     application.add_handler(CommandHandler("reset", admin.cmd_reset))
-    application.add_handler(CommandHandler("debug", admin.cmd_debug))
-    application.add_handler(CommandHandler("debug_org", admin.cmd_debug_org))
     application.add_handler(CommandHandler("make_me_admin", admin.cmd_make_me_admin))
     application.add_handler(
         CallbackQueryHandler(admin.handle_reset_confirm, pattern=r"^reset_")
@@ -215,7 +228,7 @@ def main():
     application.add_handler(CommandHandler("enable_sheet", sheet_admin.cmd_enable_sheet))
     application.add_handler(CommandHandler("disable_sheet", sheet_admin.cmd_disable_sheet))
     application.add_handler(CommandHandler("sheet_info", sheet_admin.cmd_sheet_info))
-    application.add_handler(CommandHandler("sheet_stats", sheet_admin.cmd_sheet_stats))
+    application.add_handler(CommandHandler("reindex_sheet", sheet_admin.cmd_reindex_sheet))
 
     # Error handler
     application.add_error_handler(error_handler)
