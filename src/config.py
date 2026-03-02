@@ -60,8 +60,8 @@ class Settings(BaseSettings):
     )
 
     GOOGLE_SHEET_NAME: str = Field(
-        default="Contract Registry 2025",
-        description="Sheet name within the spreadsheet (deprecated - use GOOGLE_SHEETS_CONFIG). NOTE: This has a typo in Google Sheets."
+        default="Registry 2025",
+        description="Sheet name within the spreadsheet (deprecated - use GOOGLE_SHEETS_CONFIG)"
     )
 
     # =========================================================================
@@ -70,16 +70,18 @@ class Settings(BaseSettings):
     # All sheets use universal processor and are enabled by default.
     # Admin can disable specific sheets via /disable_sheet command.
     # No priority - all sheets are equally important.
+    #
+    # Example configuration (customize sheet names to match your spreadsheet):
+    # Each sheet needs: sheet_type ("universal" or "reference") and enabled (bool)
     GOOGLE_SHEETS_CONFIG: Dict[str, Dict] = Field(
         default={
-            # Main contract registries (ДП - Договоры подряда)
-            # NOTE: "Contract Registry 2025" has typo in Google Sheets (one 'с' instead of two)
+            # Main contract registries by year
             "Contract Registry 2025": {"sheet_type": "universal", "enabled": True},
             "Contract Registry 2024": {"sheet_type": "universal", "enabled": True},
             "Contract Registry 2023": {"sheet_type": "universal", "enabled": True},
             "Contract Registry 2022": {"sheet_type": "universal", "enabled": True},
 
-            # Internal contracts (ИР - Исполнительские работы)
+            # Internal document registries by year
             "Internal Registry 2025": {"sheet_type": "universal", "enabled": True},
             "Internal Registry 2024": {"sheet_type": "universal", "enabled": True},
             "Internal Registry 2023": {"sheet_type": "universal", "enabled": True},
@@ -92,13 +94,11 @@ class Settings(BaseSettings):
             "Agency Contracts": {"sheet_type": "universal", "enabled": True},
             "Supplier Contracts": {"sheet_type": "universal", "enabled": True},
 
-            # Client-specific sheets
+            # Client-specific sheets (add your client names here)
             "Client A 2023": {"sheet_type": "universal", "enabled": True},
             "Client A 2024": {"sheet_type": "universal", "enabled": True},
-            "Client A 2022": {"sheet_type": "universal", "enabled": True},
             "Client B": {"sheet_type": "universal", "enabled": True},
             "Client C": {"sheet_type": "universal", "enabled": True},
-            "Client D": {"sheet_type": "universal", "enabled": True},
 
             # Archive
             "Archive 2019-2021": {"sheet_type": "universal", "enabled": True},

@@ -6,10 +6,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=root
-Group=root
+User=www-data
+Group=www-data
 
 # CRITICAL FIX FOR SYSTEMD: Explicit working directory
+# Update this path to match your deployment directory
 WorkingDirectory=/opt/contract-rag-bot
 
 # CRITICAL FIX FOR SYSTEMD: Load environment from .env file
