@@ -146,6 +146,10 @@ async def search_contract_chunks(
                 "comments": hit.payload.get("comments"),
                 "project": hit.payload.get("project"),
                 "deadline_extension": hit.payload.get("deadline_extension"),
+                # ✅ Document links
+                "google_doc_url": hit.payload.get("google_doc_url"),
+                "scan_url": hit.payload.get("scan_url"),
+                "source_sheet_name": hit.payload.get("source_sheet_name"),
             })
 
         logger.debug(
@@ -307,6 +311,10 @@ async def index_contract_chunks(
                     "comments": chunk.get("comments"),
                     "project": chunk.get("project"),
                     "deadline_extension": chunk.get("deadline_extension"),
+                    # ✅ Document links
+                    "google_doc_url": chunk.get("google_doc_url"),
+                    "scan_url": chunk.get("scan_url"),
+                    "source_sheet_name": chunk.get("source_sheet_name"),
                 }
             )
             points.append(point)

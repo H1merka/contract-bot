@@ -26,6 +26,8 @@ from src.rag.prompts import (
 )
 from src.rag.embeddings import get_embeddings
 from src.vector_store.search import search_contract_chunks
+from src.database.connection import get_session
+from src.database.repository import ContractRepository
 from src.config import settings
 
 logger = logging.getLogger(__name__)
@@ -89,8 +91,12 @@ def format_chunks(chunks: List[Dict]) -> str:
         if chunk.get('carrier'):
             metadata_lines.append(f"Носитель: {chunk['carrier']}")
 
-        if chunk.get('prolongation'):
-            metadata_lines.append(f"Пролонгация: {chunk['prolongation']}")
+        # Пролонгация — всегда выводим (даже если пусто)
+        prolongation_value = chunk.get('prolongation')
+        if prolongation_value:
+            metadata_lines.append(f"Пролонгирован: {prolongation_value}")
+        else:
+            metadata_lines.append("Пролонгирован: нет данных")
 
         if chunk.get('responsible_person'):
             metadata_lines.append(f"Ответственный: {chunk['responsible_person']}")
@@ -110,6 +116,13 @@ def format_chunks(chunks: List[Dict]) -> str:
             if len(comments_text) > 150:
                 comments_text = comments_text[:150] + "..."
             metadata_lines.append(f"Комментарии: {comments_text}")
+
+        # ✅ Document links
+        if chunk.get('google_doc_url'):
+            metadata_lines.append(f"Ссылка на документ: {chunk['google_doc_url']}")
+
+        if chunk.get('scan_url'):
+            metadata_lines.append(f"Скан: {chunk['scan_url']}")
 
         # Combine source + metadata + text
         chunk_parts = [source]
@@ -282,4 +295,146 @@ async def get_rag_answer(
         return (
             "Произошла ошибка при поиске ответа. Пожалуйста, попробуйте "
             "переформулировать вопрос или обратитесь к администратору."
+        )
+
+
+# =============================================================================
+# Keywords for contract list detection
+# =============================================================================
+
+LIST_KEYWORDS = {
+    "список", "список договоров", "все договоры", "перечень",
+    "перечень договоров", "какие договоры", "покажи договоры",
+    "покажи все договоры", "list",
+}
+
+
+def is_list_query(question: str) -> bool:
+    """
+    Detect if question is asking for a list of all contracts.
+
+    Uses keyword matching on normalized question text.
+    Returns True only for clear list-type requests, not for
+    questions like "список условий пролонгации".
+
+    Args:
+        question: User's question text
+
+    Returns:
+        True if this is a list-all-contracts query
+    """
+    q = question.lower().strip().rstrip("?!.")
+
+    # Exact match with keywords
+    if q in LIST_KEYWORDS:
+        return True
+
+    # Partial match — but only if no additional qualifying words
+    # that suggest a specific topic (e.g. "список условий")
+    QUALIFYING_WORDS = {"условий", "условия", "пунктов", "пункты", "изменений", "документов"}
+    words = set(q.split())
+
+    if words & QUALIFYING_WORDS:
+        return False
+
+    # Check if question starts with or contains list keywords
+    for kw in LIST_KEYWORDS:
+        if kw in q:
+            return True
+
+    return False
+
+
+async def get_contracts_list(
+    organization_id: int,
+    organization_name: str
+) -> str:
+    """
+    Get formatted list of all contracts for an organization from SQLite.
+
+    This bypasses RAG entirely — direct SQL query for complete contract listing.
+
+    Args:
+        organization_id: Organization ID
+        organization_name: Organization name for display
+
+    Returns:
+        Formatted string with numbered contract list
+    """
+    logger.info(f"Contract list query for org {organization_id} ({organization_name})")
+
+    try:
+        async for session in get_session():
+            contracts = await ContractRepository.get_contracts_by_organization(
+                session, organization_id
+            )
+
+            # Filter out soft-deleted contracts
+            active_contracts = [c for c in contracts if not c.is_deleted]
+
+            if not active_contracts:
+                return (
+                    f"По организации «{organization_name}» не найдено "
+                    "активных договоров в базе данных."
+                )
+
+            lines = [f"📋 Договоры с организацией «{organization_name}»:\n"]
+
+            for i, contract in enumerate(active_contracts, 1):
+                # Contract header
+                contract_date = ""
+                if contract.contract_date:
+                    contract_date = f" от {contract.contract_date.strftime('%d.%m.%Y')}"
+
+                doc_type = contract.document_type or "Договор"
+                number = contract.contract_number
+                # Hide auto-generated numbers
+                if number and number.startswith("AUTO_ROW_"):
+                    number = "б/н"
+
+                line = f"{i}. {doc_type} №{number}{contract_date}"
+                lines.append(line)
+
+                # Details
+                details = []
+                if contract.amount is not None:
+                    amount_str = f"{contract.amount:,.2f}".replace(",", " ")
+                    details.append(f"Сумма: {amount_str} руб.")
+                if contract.status:
+                    details.append(f"Статус: {contract.status}")
+                if contract.prolongation:
+                    details.append(f"Пролонгирован: {contract.prolongation}")
+                if contract.validity_period:
+                    details.append(f"Срок: {contract.validity_period}")
+                if contract.service_type:
+                    details.append(f"Услуги: {contract.service_type}")
+
+                if details:
+                    lines.append(f"   {' | '.join(details)}")
+
+                # Links
+                link_parts = []
+                if contract.google_doc_url:
+                    link_parts.append(f"Документ: {contract.google_doc_url}")
+                if contract.scan_url:
+                    link_parts.append(f"Скан: {contract.scan_url}")
+
+                if link_parts:
+                    lines.append(f"   {' | '.join(link_parts)}")
+
+                # Source sheet
+                if contract.source_sheet_name:
+                    lines.append(f"   Реестр: {contract.source_sheet_name}")
+
+                lines.append("")  # empty line between contracts
+
+            lines.append(f"Всего: {len(active_contracts)} договор(ов)")
+
+            return "\n".join(lines)
+
+    except Exception as e:
+        logger.error(f"Failed to get contracts list: {e}", exc_info=True)
+        return (
+            "Произошла ошибка при получении списка договоров. "
+            "Попробуйте позже или обратитесь к администратору."
         )

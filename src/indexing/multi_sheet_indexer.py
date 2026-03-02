@@ -695,6 +695,8 @@ class MultiSheetIndexer:
                             "email": contract.email,
                             "legal_entity": contract.legal_entity,
                             "contact": contract.contact,
+                            "google_doc_url": contract.google_doc_url,
+                            "scan_url": contract.scan_url,
                         },
                         contract_id=contract.id,
                         organization_name=org.canonical_name
@@ -733,6 +735,9 @@ class MultiSheetIndexer:
                             "contact": contract.contact,
                             "source_sheet_name": contract.source_sheet_name,
                             "source_sheet_type": contract.source_sheet_type,
+                            # ✅ Document links
+                            "google_doc_url": contract.google_doc_url,
+                            "scan_url": contract.scan_url,
                         })
 
                     # Generate embeddings

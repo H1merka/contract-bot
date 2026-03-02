@@ -8,7 +8,7 @@ from telegram.ext import ContextTypes, ConversationHandler
 
 from src.bot.states import WAITING_FOR_QUESTION
 from src.bot.handlers.start import is_exit_phrase_smart
-from src.rag.chain import get_rag_answer
+from src.rag.chain import get_rag_answer, is_list_query, get_contracts_list
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,26 @@ async def handle_question(
     logger.info(
         f"User {user_id} asked about org {org_id}: {question[:100]}"
     )
+
+    # Check if user is asking for a list of all contracts
+    if is_list_query(question):
+        logger.info(f"User {user_id} requested contract list for org {org_id}")
+        thinking_msg = await update.message.reply_text(
+            "Загружаю список договоров..."
+        )
+        try:
+            answer = await get_contracts_list(
+                organization_id=org_id,
+                organization_name=org_name
+            )
+            await thinking_msg.edit_text(answer)
+            logger.info(f"Contract list sent to user {user_id}")
+        except Exception as e:
+            logger.error(f"Failed to get contracts list: {e}", exc_info=True)
+            await thinking_msg.edit_text(
+                "Произошла ошибка при получении списка договоров."
+            )
+        return WAITING_FOR_QUESTION
 
     # Send "thinking" message
     thinking_msg = await update.message.reply_text(

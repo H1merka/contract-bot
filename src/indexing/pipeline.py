@@ -136,6 +136,12 @@ def create_metadata_chunk(contract_data: dict, contract_id: int, organization_na
     if contract_data.get('project'):
         metadata_parts.append(f"Проект: {contract_data['project']}")
 
+    if contract_data.get('google_doc_url'):
+        metadata_parts.append(f"Ссылка на документ: {contract_data['google_doc_url']}")
+
+    if contract_data.get('scan_url'):
+        metadata_parts.append(f"Скан: {contract_data['scan_url']}")
+
     # Формируем единый текст
     metadata_text = "\n".join(metadata_parts)
 
@@ -862,6 +868,10 @@ async def index_single_contract(contract_data: dict) -> dict:
                         "comments": contract_data.get("comments"),
                         "project": contract_data.get("project"),
                         "deadline_extension": contract_data.get("deadline_extension"),
+                        # ✅ Document links
+                        "google_doc_url": contract_data.get("google_doc_url"),
+                        "scan_url": contract_data.get("scan_url"),
+                        "source_sheet_name": contract_data.get("source_sheet_name"),
                     })
 
                 # Generate embeddings
